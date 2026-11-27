@@ -175,7 +175,11 @@ router.get("/:platform/callback", async (req, res) => {
     });
 
     // Redirect to frontend integration setup with connection ID
-    const frontendTarget = `http://localhost:5173/settings/integrations/social?connected=${platform}&id=${connection.id}`;
+    const rawAppUrl = (process.env.FRONTEND_URL || process.env.APP_PUBLIC_URL || "").replace(/\/$/, "");
+    const frontendBase = (!rawAppUrl || rawAppUrl === "http://localhost:5000")
+      ? "http://localhost:5173"
+      : rawAppUrl;
+    const frontendTarget = `${frontendBase}/settings/integrations/social?connected=${platform}&id=${connection.id}`;
     return res.redirect(frontendTarget);
 
   } catch (err) {

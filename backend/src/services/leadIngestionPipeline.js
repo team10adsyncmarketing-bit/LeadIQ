@@ -41,8 +41,10 @@ export async function ingestLead({
 }) {
   const now = Date.now();
   cleanupExpiredCaches(now);
-  const orgId = options.orgId || "default_tenant";
-  const defaultCountry = options.defaultCountry || process.env.DEFAULT_COUNTRY || "IN";
+  const orgId = String(options.orgId || options.organizationId || "default_tenant");
+  const org = store.ensureOrganization(orgId);
+  const defaultCountry = options.defaultCountry || org?.default_country || process.env.DEFAULT_COUNTRY || "IN";
+  const sourceProvider = options.sourceProvider || options.provider || connectionId || "website";
 
   // 1. Check Rate Limiting per Connection (Max 120 requests/minute)
   if (connectionId) {
@@ -145,12 +147,17 @@ export async function ingestLead({
       }
     }
 
-    // 5. Deduplication Engine (Check by Phone or Email in workspace)
+    // 5. Deduplication Engine (Scoped strictly to organization_id)
     const dedupeAction = options.dedupeAction || connection?.config?.dedupeAction || "merge"; // 'merge' | 'skip' | 'create-and-flag'
-    const existingLead = store.findLeadByContact(email, phone);
+    const rawExternalId = rawData.external_lead_id || rawData.externalLeadId || rawData.lead_id || null;
+    const existingByExternal = rawExternalId
+      ? store.findLeadByExternalId(orgId, sourceProvider, String(rawExternalId))
+      : null;
+    const existingByContact = store.findRecentLeadByContact(orgId, phone, email, 720);
+    const existingLead = existingByExternal || existingByContact;
 
     if (existingLead && !options.forceNew) {
-      if (dedupeAction === "skip") {
+      if (dedupeAction === "skip" || existingByExternal) {
         store.addEvent({
           connectionId: connectionId || "conn_universal_webhook",
           orgId,
@@ -217,7 +224,7 @@ export async function ingestLead({
       // If 'create-and-flag', continues to creation below with flag set!
     }
 
-    // 6. Automated Lead Assignment (Rules / Round-Robin / Load)
+    // 6. Automated Lead Assignment (Integration Override / Rules / Round-Robin)
     const isFlaggedDuplicate = Boolean(existingLead && dedupeAction === "create-and-flag");
     const candidateLead = {
       name: fullName,
@@ -228,13 +235,37 @@ export async function ingestLead({
       company
     };
 
-    const assignmentResult = autoAssignLead(candidateLead);
-    const assignedUserId = assignmentResult.assignedTo || "usr_rep_1";
-    const assignedTeamId = assignmentResult.assignedTeam || "team_direct_01";
+    const integration = options.integrationId ? store.getIntegration(orgId, options.integrationId) : null;
+    const defaultAssignment = integration?.config?.defaultAssignment || null;
+
+    let assignedUserId;
+    let assignedTeamId = "team_direct_01";
+    let assignmentReason = "Round-Robin Engine";
+
+    if (defaultAssignment?.mode === "specific_agent" && defaultAssignment.targetId) {
+      assignedUserId = defaultAssignment.targetId;
+      assignmentReason = "Integration Default Agent";
+    } else if (defaultAssignment?.mode === "team" && defaultAssignment.targetId) {
+      const team = store.getTeamById(defaultAssignment.targetId);
+      const members = team?.members || [];
+      assignedTeamId = defaultAssignment.targetId;
+      assignedUserId = members[0] || autoAssignLead(candidateLead).assignedTo || "usr_rep_1";
+      assignmentReason = `Integration Team (${team?.teamName || defaultAssignment.targetId})`;
+    } else {
+      const assignmentResult = autoAssignLead(candidateLead);
+      assignedUserId = assignmentResult.assignedTo || "usr_rep_1";
+      assignedTeamId = assignmentResult.assignedTeam || "team_direct_01";
+      assignmentReason = assignmentResult.ruleName || "Round-Robin Engine";
+    }
     const assignedUser = store.getUserById(assignedUserId);
 
-    // 7. Persist Unified Lead Record
+    // 7. Persist Unified Lead Record (with AI Lead Score computed inline for Workers compatibility)
+    let aiScore = 75;
+    if (dealValue > 5000 || company !== "Direct Individual") aiScore += 15;
+    if (email && !email.includes("gmail") && !email.includes("yahoo") && email.includes("@")) aiScore += 10;
+
     const leadRecord = store.addLead({
+      organization_id: orgId,
       tenant_id: orgId,
       full_name: fullName,
       name: fullName,
@@ -242,6 +273,7 @@ export async function ingestLead({
       last_name: fullName.split(" ").slice(1).join(" ") || "",
       email,
       phone,
+      phoneE164: phone,
       company,
       city,
       job_title: jobTitle,
@@ -249,16 +281,21 @@ export async function ingestLead({
       message,
       notes: message,
       source: source || (connection ? connection.name : "Universal Webhook"),
-      source_platform: connection?.type || "universal_webhook",
+      source_provider: sourceProvider,
+      source_platform: connection?.type || sourceProvider,
       source_account_id: rawData.account_id || null,
       source_form_id: formId,
-      external_lead_id: externalLeadId,
+      form_id: formId,
+      external_lead_id: rawExternalId ? String(rawExternalId) : externalLeadId,
       campaign_id: rawData.campaign_id || null,
       campaign_name: campaignName,
       ad_id: adId,
       landing_page: landingPage,
       utm_tags: utmTags,
       custom_fields: customFields,
+      raw_payload: payload,
+      aiScore: Math.min(aiScore, 98),
+      enrichmentStatus: "completed",
       consent_information: {
         opt_in: true,
         timestamp: new Date().toISOString()
@@ -278,10 +315,27 @@ export async function ingestLead({
           from_id: null,
           to_id: assignedUserId,
           assigned_by: "system_auto_assignment",
-          reason: `Auto-assigned via ${assignmentResult.ruleName || "Round-Robin Engine"}`
+          reason: `Auto-assigned via ${assignmentReason}`
         }
       ]
     });
+
+    if (integration) {
+      store.upsertIntegration(orgId, integration.provider, {
+        last_synced_at: new Date().toISOString(),
+        last_error: null
+      });
+    }
+    if (options.leadSourceId) {
+      const lsrc = store.listLeadSources(orgId).find(s => s.id === options.leadSourceId);
+      if (lsrc) {
+        store.upsertLeadSource(orgId, {
+          ...lsrc,
+          lead_count: (lsrc.lead_count || 0) + 1,
+          last_lead_at: new Date().toISOString()
+        });
+      }
+    }
 
     // 8. Log Inbound Activity Audit
     logActivity({
@@ -324,23 +378,6 @@ export async function ingestLead({
       leadId: leadRecord.id,
       error: null
     });
-
-    // 11. Async Slow Work (Enrichment & AI Qualification via Gemini)
-    setTimeout(() => {
-      try {
-        // Asynchronous AI Lead Score & Qualification
-        let aiScore = 75;
-        if (dealValue > 5000 || company !== "Direct Individual") aiScore += 15;
-        if (!email.includes("gmail") && !email.includes("yahoo") && email.includes("@")) aiScore += 10;
-        store.updateLead(leadRecord.id, {
-          aiScore: Math.min(aiScore, 98),
-          enrichmentStatus: "completed"
-        });
-        broadcastEvent("lead:updated", { id: leadRecord.id, aiScore });
-      } catch (err) {
-        console.error("[AsyncEnrichment] Error:", err);
-      }
-    }, 100);
 
     const result = {
       success: true,

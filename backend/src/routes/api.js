@@ -194,14 +194,24 @@ router.delete("/teams/:id", (req, res) => {
 // Module 4: Lead Management & Export (LLD)
 // ==========================================
 router.get("/leads", (req, res) => {
-  const { status, priority, source, assignedTo, search } = req.query;
-  const leads = store.getLeads({ status, priority, source, assignedTo, search });
+  const { status, priority, source, sourceProvider, campaignId, assignedTo, search } = req.query;
+  const orgId = req.auth?.organizationId || "default_tenant";
+  const leads = store.getLeadsForOrg(orgId, {
+    status,
+    priority,
+    source,
+    sourceProvider,
+    campaignId,
+    assignedTo,
+    search
+  });
   res.json({ success: true, count: leads.length, data: leads });
 });
 
 // Export Leads to CSV (Specified in LLD Section 4)
 router.get("/leads/export", (req, res) => {
-  const leads = store.getLeads();
+  const orgId = req.auth?.organizationId || "default_tenant";
+  const leads = store.getLeadsForOrg(orgId);
   const users = store.getUsers();
 
   const headers = "ID,CustomerName,Company,Phone,Email,City,LeadSource,Priority,Status,DealValue,AssignedTo,CreatedAt\n";
@@ -217,8 +227,11 @@ router.get("/leads/export", (req, res) => {
 });
 
 router.get("/leads/:id", (req, res) => {
+  const orgId = req.auth?.organizationId || "default_tenant";
   const lead = store.getLeadById(req.params.id);
-  if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, message: "Lead not found" });
+  }
 
   const leadActivities = store.getActivities(100).filter(a => a.leadId === lead.id);
   const assignee = lead.assignedTo ? store.getUserById(lead.assignedTo) : null;

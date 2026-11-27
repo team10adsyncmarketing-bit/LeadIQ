@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import { resolveAuthContext } from "./middleware/auth.js";
 import apiRouter from "./routes/api.js";
 import integrationsRouter from "./routes/integrations.js";
 import webhooksRouter from "./routes/webhooks.js";
@@ -18,9 +19,15 @@ export function createApp() {
     credentials: true
   }));
 
-  // Body Parsers with 1MB safety limits for Cloudflare Workers compatibility
-  app.use(express.json({ limit: "1mb" }));
+  // Body Parsers with 1MB safety limits & rawBody capture for webhook HMAC verification
+  app.use(express.json({
+    limit: "1mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString("utf8");
+    }
+  }));
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+  app.use(resolveAuthContext);
 
   // Health check endpoint
   app.get("/health", (_req, res) => {

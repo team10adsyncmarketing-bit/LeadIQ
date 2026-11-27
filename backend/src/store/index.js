@@ -80,6 +80,24 @@ class PersistentDataStore {
     this.fieldMappings = parsed.fieldMappings || {};
     this.socialConnections = parsed.socialConnections || [];
     this.socialSources = parsed.socialSources || [];
+    this.organizations = parsed.organizations || [
+      {
+        id: "default_tenant",
+        name: "LeadIQ Default Organization",
+        public_key: "org_default_public",
+        webhook_signing_secret: "whsig_default_tenant_2026",
+        default_country: process.env.DEFAULT_COUNTRY || "IN",
+        timezone: process.env.TIMEZONE || "Asia/Kolkata",
+        settings: {},
+        created_at: new Date().toISOString()
+      }
+    ];
+    this.integrations = parsed.integrations || [];
+    this.integrationTokens = parsed.integrationTokens || [];
+    this.leadSources = parsed.leadSources || [];
+    this.campaigns = parsed.campaigns || [];
+    this.webhookEvents = parsed.webhookEvents || [];
+    this.whatsappMessages = parsed.whatsappMessages || [];
     this.settings = parsed.settings || {
       apiKey: "lf_live_" + uuidv4().replace(/-/g, "").slice(0, 20),
       metaVerifyToken: "leadflow_meta_verify_secret_2026",
@@ -359,6 +377,24 @@ class PersistentDataStore {
     this.fieldMappings = {};
     this.socialConnections = [];
     this.socialSources = [];
+    this.organizations = [
+      {
+        id: "default_tenant",
+        name: "LeadIQ Default Organization",
+        public_key: "org_default_public",
+        webhook_signing_secret: "whsig_" + uuidv4().replace(/-/g, "").slice(0, 24),
+        default_country: process.env.DEFAULT_COUNTRY || "IN",
+        timezone: process.env.TIMEZONE || "Asia/Kolkata",
+        settings: {},
+        created_at: new Date().toISOString()
+      }
+    ];
+    this.integrations = [];
+    this.integrationTokens = [];
+    this.leadSources = [];
+    this.campaigns = [];
+    this.webhookEvents = [];
+    this.whatsappMessages = [];
     this.assignmentRules = [
       {
         id: "rule_whatsapp_direct",
@@ -412,10 +448,6 @@ class PersistentDataStore {
     this.save();
   }
 
-  reset() {
-    this.initEmpty();
-  }
-
   serialize() {
     return {
       users: this.users,
@@ -431,6 +463,13 @@ class PersistentDataStore {
       fieldMappings: this.fieldMappings,
       socialConnections: this.socialConnections,
       socialSources: this.socialSources,
+      organizations: this.organizations,
+      integrations: this.integrations,
+      integrationTokens: this.integrationTokens,
+      leadSources: this.leadSources,
+      campaigns: this.campaigns,
+      webhookEvents: this.webhookEvents,
+      whatsappMessages: this.whatsappMessages,
       assignmentRules: this.assignmentRules,
       settings: this.settings
     };
@@ -1299,6 +1338,385 @@ class PersistentDataStore {
       return source;
     }
     return null;
+  }
+
+  // ============================================================================
+  // Multi-Tenant Organizations, Integrations, Encrypted Tokens, Sources & Events
+  // ============================================================================
+  ensureOrganization(orgId = "default_tenant", overrides = {}) {
+    if (!this.organizations) this.organizations = [];
+    let org = this.organizations.find(o => o.id === orgId);
+    if (!org) {
+      org = {
+        id: orgId,
+        name: overrides.name || `Organization ${orgId}`,
+        public_key: overrides.public_key || `org_${uuidv4().replace(/-/g, "").slice(0, 16)}`,
+        webhook_signing_secret: overrides.webhook_signing_secret || `whsig_${uuidv4().replace(/-/g, "").slice(0, 24)}`,
+        default_country: overrides.default_country || process.env.DEFAULT_COUNTRY || "IN",
+        timezone: overrides.timezone || process.env.TIMEZONE || "Asia/Kolkata",
+        settings: overrides.settings || {},
+        created_at: new Date().toISOString()
+      };
+      this.organizations.push(org);
+      this.save();
+    }
+    return org;
+  }
+
+  getOrganizationByPublicKey(publicKey) {
+    if (!publicKey) return null;
+    this.ensureOrganization("default_tenant");
+    return (this.organizations || []).find(o => o.public_key === publicKey) || null;
+  }
+
+  listIntegrations(organizationId = "default_tenant") {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.integrations || [])
+      .filter(i => i.organization_id === orgId)
+      .map(i => ({
+        ...i,
+        sources: (this.leadSources || []).filter(s => s.integration_id === i.id && s.organization_id === orgId)
+      }));
+  }
+
+  getIntegration(organizationId, idOrProvider) {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.integrations || []).find(
+      i => i.organization_id === orgId && (i.id === idOrProvider || i.provider === idOrProvider)
+    ) || null;
+  }
+
+  findIntegrationByConfig(provider, predicate) {
+    return (this.integrations || []).find(i => i.provider === provider && predicate(i)) || null;
+  }
+
+  upsertIntegration(organizationId, provider, updates = {}) {
+    if (!this.integrations) this.integrations = [];
+    const orgId = String(organizationId || "default_tenant");
+    this.ensureOrganization(orgId);
+    const now = new Date().toISOString();
+    const idx = this.integrations.findIndex(
+      i => i.organization_id === orgId && (i.provider === provider || (updates.id && i.id === updates.id))
+    );
+    if (idx >= 0) {
+      this.integrations[idx] = {
+        ...this.integrations[idx],
+        ...updates,
+        organization_id: orgId,
+        provider,
+        config: {
+          ...(this.integrations[idx].config || {}),
+          ...(updates.config || {})
+        },
+        updated_at: now
+      };
+      this.save();
+      return this.integrations[idx];
+    }
+    const created = {
+      id: updates.id || `int_${provider}_${uuidv4().slice(0, 8)}`,
+      organization_id: orgId,
+      provider,
+      status: updates.status || "disconnected",
+      display_name: updates.display_name || provider,
+      external_account_id: updates.external_account_id || null,
+      config: updates.config || {},
+      connected_by: updates.connected_by || null,
+      last_synced_at: updates.last_synced_at || null,
+      last_error: updates.last_error || null,
+      created_at: now,
+      updated_at: now
+    };
+    this.integrations.push(created);
+    this.save();
+    return created;
+  }
+
+  disconnectIntegration(organizationId, idOrProvider) {
+    const orgId = String(organizationId || "default_tenant");
+    const target = this.getIntegration(orgId, idOrProvider);
+    if (!target) return null;
+    target.status = "disconnected";
+    target.last_error = null;
+    target.updated_at = new Date().toISOString();
+    this.integrationTokens = (this.integrationTokens || []).filter(
+      t => !(t.integration_id === target.id && t.organization_id === orgId)
+    );
+    this.save();
+    return target;
+  }
+
+  setIntegrationTokens(organizationId, integrationId, tokenData) {
+    if (!this.integrationTokens) this.integrationTokens = [];
+    const orgId = String(organizationId || "default_tenant");
+    const now = new Date().toISOString();
+    const idx = this.integrationTokens.findIndex(
+      t => t.integration_id === integrationId && t.organization_id === orgId
+    );
+    if (idx >= 0) {
+      this.integrationTokens[idx] = {
+        ...this.integrationTokens[idx],
+        ...tokenData,
+        integration_id: integrationId,
+        organization_id: orgId,
+        updated_at: now
+      };
+      this.save();
+      return this.integrationTokens[idx];
+    }
+    const created = {
+      id: `tok_${uuidv4().slice(0, 10)}`,
+      integration_id: integrationId,
+      organization_id: orgId,
+      encrypted_access_token: tokenData.encrypted_access_token || "",
+      encrypted_refresh_token: tokenData.encrypted_refresh_token || null,
+      expires_at: tokenData.expires_at || null,
+      scopes: tokenData.scopes || [],
+      created_at: now,
+      updated_at: now
+    };
+    this.integrationTokens.push(created);
+    this.save();
+    return created;
+  }
+
+  getIntegrationTokens(organizationId, integrationId) {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.integrationTokens || []).find(
+      t => t.integration_id === integrationId && t.organization_id === orgId
+    ) || null;
+  }
+
+  listAllIntegrationTokens() {
+    return this.integrationTokens || [];
+  }
+
+  listLeadSources(organizationId, integrationId = null) {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.leadSources || []).filter(
+      s => s.organization_id === orgId && (!integrationId || s.integration_id === integrationId)
+    );
+  }
+
+  upsertLeadSource(organizationId, sourceData) {
+    if (!this.leadSources) this.leadSources = [];
+    const orgId = String(organizationId || "default_tenant");
+    const now = new Date().toISOString();
+    const idx = this.leadSources.findIndex(
+      s => s.organization_id === orgId &&
+        s.integration_id === sourceData.integration_id &&
+        ((sourceData.external_form_id && s.external_form_id === sourceData.external_form_id) ||
+         (sourceData.external_page_id && !sourceData.external_form_id && s.external_page_id === sourceData.external_page_id))
+    );
+    if (idx >= 0) {
+      this.leadSources[idx] = {
+        ...this.leadSources[idx],
+        ...sourceData,
+        organization_id: orgId,
+        updated_at: now
+      };
+      this.save();
+      return this.leadSources[idx];
+    }
+    const created = {
+      id: sourceData.id || `lsrc_${uuidv4().slice(0, 8)}`,
+      organization_id: orgId,
+      integration_id: sourceData.integration_id,
+      provider: sourceData.provider,
+      external_page_id: sourceData.external_page_id || null,
+      external_form_id: sourceData.external_form_id || null,
+      campaign_ref: sourceData.campaign_ref || null,
+      name: sourceData.name || "Lead Source",
+      enabled: sourceData.enabled !== undefined ? Boolean(sourceData.enabled) : true,
+      config: sourceData.config || {},
+      last_lead_at: null,
+      lead_count: 0,
+      created_at: now,
+      updated_at: now
+    };
+    this.leadSources.push(created);
+    this.save();
+    return created;
+  }
+
+  findLeadSourceByExternal(provider, pageId, formId) {
+    const list = (this.leadSources || []).filter(s => s.provider === provider && s.enabled);
+    if (formId) {
+      const byForm = list.find(s => s.external_form_id === String(formId));
+      if (byForm) return byForm;
+    }
+    if (pageId) {
+      const byPage = list.find(s => s.external_page_id === String(pageId));
+      if (byPage) return byPage;
+    }
+    return null;
+  }
+
+  upsertCampaign(organizationId, provider, externalId, name) {
+    if (!this.campaigns) this.campaigns = [];
+    const orgId = String(organizationId || "default_tenant");
+    const extId = String(externalId || "");
+    if (!extId) return null;
+    const existing = this.campaigns.find(
+      c => c.organization_id === orgId && c.provider === provider && c.external_id === extId
+    );
+    if (existing) {
+      if (name && existing.name !== name) {
+        existing.name = name;
+        this.save();
+      }
+      return existing;
+    }
+    const created = {
+      id: `cmp_${uuidv4().slice(0, 8)}`,
+      organization_id: orgId,
+      provider,
+      external_id: extId,
+      name: name || extId,
+      status: "active",
+      created_at: new Date().toISOString()
+    };
+    this.campaigns.push(created);
+    this.save();
+    return created;
+  }
+
+  listCampaigns(organizationId) {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.campaigns || []).filter(c => c.organization_id === orgId);
+  }
+
+  recordWebhookEvent(eventData) {
+    if (!this.webhookEvents) this.webhookEvents = [];
+    const extId = String(eventData.external_event_id);
+    const existing = this.webhookEvents.find(e => e.external_event_id === extId);
+    if (existing) {
+      return { event: existing, duplicate: true };
+    }
+    const now = new Date().toISOString();
+    const created = {
+      id: eventData.id || `whe_${uuidv4().slice(0, 10)}`,
+      provider: eventData.provider,
+      external_event_id: extId,
+      organization_id: String(eventData.organization_id || "default_tenant"),
+      integration_id: eventData.integration_id || null,
+      payload: eventData.payload || {},
+      status: eventData.status || "received",
+      attempts: eventData.attempts || 0,
+      next_retry_at: eventData.next_retry_at || null,
+      error: eventData.error || null,
+      created_at: now,
+      updated_at: now
+    };
+    this.webhookEvents.unshift(created);
+    if (this.webhookEvents.length > 1000) this.webhookEvents.length = 1000;
+    this.save();
+    return { event: created, duplicate: false };
+  }
+
+  updateWebhookEvent(id, updates) {
+    const ev = (this.webhookEvents || []).find(e => e.id === id);
+    if (!ev) return null;
+    Object.assign(ev, updates, { updated_at: new Date().toISOString() });
+    this.save();
+    return ev;
+  }
+
+  listWebhookEvents(organizationId, filter = {}) {
+    const orgId = String(organizationId || "default_tenant");
+    let list = (this.webhookEvents || []).filter(e => e.organization_id === orgId);
+    if (filter.status) {
+      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+      list = list.filter(e => statuses.includes(e.status));
+    }
+    if (filter.provider) {
+      list = list.filter(e => e.provider === filter.provider);
+    }
+    return list.slice(0, filter.limit || 100);
+  }
+
+  getWebhookEventById(organizationId, id) {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.webhookEvents || []).find(e => e.id === id && e.organization_id === orgId) || null;
+  }
+
+  addWhatsappMessage(msgData) {
+    if (!this.whatsappMessages) this.whatsappMessages = [];
+    if (msgData.external_message_id) {
+      const dup = this.whatsappMessages.find(m => m.external_message_id === msgData.external_message_id);
+      if (dup) return dup;
+    }
+    const created = {
+      id: msgData.id || `wam_${uuidv4().slice(0, 10)}`,
+      organization_id: String(msgData.organization_id || "default_tenant"),
+      integration_id: msgData.integration_id || null,
+      lead_id: msgData.lead_id || null,
+      external_message_id: msgData.external_message_id || null,
+      direction: msgData.direction || "outbound",
+      phone_e164: msgData.phone_e164 || "",
+      message_type: msgData.message_type || "text",
+      template_name: msgData.template_name || null,
+      body: msgData.body || "",
+      status: msgData.status || "sent",
+      error: msgData.error || null,
+      raw_payload: msgData.raw_payload || {},
+      created_at: msgData.created_at || new Date().toISOString()
+    };
+    this.whatsappMessages.push(created);
+    this.save();
+    return created;
+  }
+
+  updateWhatsappMessageStatus(externalMessageId, status, error = null) {
+    const msg = (this.whatsappMessages || []).find(m => m.external_message_id === externalMessageId);
+    if (!msg) return null;
+    msg.status = status;
+    if (error) msg.error = error;
+    this.save();
+    return msg;
+  }
+
+  listWhatsappMessages(organizationId, leadId) {
+    const orgId = String(organizationId || "default_tenant");
+    return (this.whatsappMessages || [])
+      .filter(m => m.organization_id === orgId && (!leadId || m.lead_id === leadId))
+      .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  }
+
+  getLeadsForOrg(organizationId, filters = {}) {
+    const orgId = String(organizationId || "default_tenant");
+    let list = this.getLeads(filters);
+    list = list.filter(l => (l.organization_id || l.org_id || "default_tenant") === orgId);
+    if (filters.sourceProvider) {
+      list = list.filter(l => l.source_provider === filters.sourceProvider);
+    }
+    if (filters.campaignId) {
+      list = list.filter(l => l.campaign_id === filters.campaignId || l.sourceCampaign === filters.campaignId);
+    }
+    return list;
+  }
+
+  findLeadByExternalId(organizationId, sourceProvider, externalLeadId) {
+    if (!sourceProvider || !externalLeadId) return null;
+    const orgId = String(organizationId || "default_tenant");
+    return (this.leads || []).find(
+      l => (l.organization_id || l.org_id || "default_tenant") === orgId &&
+        l.source_provider === sourceProvider &&
+        l.external_lead_id === String(externalLeadId)
+    ) || null;
+  }
+
+  findRecentLeadByContact(organizationId, phoneE164, emailNormalized, windowHours = 720) {
+    const orgId = String(organizationId || "default_tenant");
+    const cutoff = Date.now() - windowHours * 3600 * 1000;
+    return (this.leads || []).find(l => {
+      if ((l.organization_id || l.org_id || "default_tenant") !== orgId) return false;
+      const createdTs = new Date(l.createdAt || l.created_at || 0).getTime();
+      if (createdTs && createdTs < cutoff) return false;
+      if (phoneE164 && (l.phoneE164 === phoneE164 || l.phone === phoneE164)) return true;
+      if (emailNormalized && l.email && l.email.toLowerCase().trim() === emailNormalized) return true;
+      return false;
+    }) || null;
   }
 }
 

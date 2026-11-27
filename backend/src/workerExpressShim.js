@@ -64,24 +64,23 @@ function createRouterInstance() {
 
 async function parseRequestBody(request) {
   const method = request.method.toUpperCase();
-  if (method === "GET" || method === "HEAD") return {};
+  if (method === "GET" || method === "HEAD") return { body: {}, rawBody: "" };
   const contentType = (request.headers.get("content-type") || "").toLowerCase();
+  const rawBody = await request.text().catch(() => "");
   try {
     if (contentType.includes("application/json")) {
-      const text = await request.text();
-      return text ? JSON.parse(text) : {};
+      return { body: rawBody ? JSON.parse(rawBody) : {}, rawBody };
     }
     if (contentType.includes("application/x-www-form-urlencoded")) {
-      const text = await request.text();
-      return Object.fromEntries(new URLSearchParams(text).entries());
+      return { body: Object.fromEntries(new URLSearchParams(rawBody).entries()), rawBody };
     }
     if (contentType.includes("text/")) {
-      return await request.text();
+      return { body: rawBody, rawBody };
     }
   } catch {
-    return {};
+    return { body: {}, rawBody };
   }
-  return {};
+  return { body: {}, rawBody };
 }
 
 function flattenEntries(router, prefix = "") {
@@ -127,30 +126,26 @@ function express() {
       queryObj[key] = value;
     });
 
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": requestOrigin,
+      "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type,Authorization,X-LeadIQ-Key,X-API-Key,X-Requested-With,X-User-Id,X-User-Role,X-Org-Id,X-Organization-Id,X-Webhook-Signature",
+      "Access-Control-Allow-Credentials": "true",
+      "Vary": "Origin"
+    };
+
     if (method === "OPTIONS") {
       return new Response(null, {
         status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": requestOrigin,
-          "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type,Authorization,X-LeadIQ-Key,X-API-Key,X-Requested-With",
-          "Access-Control-Allow-Credentials": "true",
-          "Vary": "Origin"
-        }
+        headers: corsHeaders
       });
     }
 
-    const body = await parseRequestBody(request);
+    const { body, rawBody } = await parseRequestBody(request);
     const entries = flattenEntries(app);
 
     let statusCode = 200;
-    const resHeaders = new Headers({
-      "Access-Control-Allow-Origin": requestOrigin,
-      "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type,Authorization,X-LeadIQ-Key,X-API-Key,X-Requested-With",
-      "Access-Control-Allow-Credentials": "true",
-      "Vary": "Origin"
-    });
+    const resHeaders = new Headers(corsHeaders);
 
     let resolved = false;
     let finalResponse = null;
@@ -171,6 +166,7 @@ function express() {
       query: queryObj,
       params: {},
       body,
+      rawBody,
       protocol: url.protocol.replace(":", ""),
       get(name) {
         return headersObj[String(name).toLowerCase()];
