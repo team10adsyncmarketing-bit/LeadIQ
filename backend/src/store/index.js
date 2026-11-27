@@ -634,13 +634,6 @@ class PersistentDataStore {
     return this.leads.find(l => l.id === id || l._id === id);
   }
 
-  findLeadByExternalId(sourcePlatform, externalLeadId) {
-    if (!externalLeadId) return null;
-    return this.leads.find(l => 
-      (l.external_lead_id === externalLeadId || l.metadata?.leadgen_id === externalLeadId || l.metadata?.lead_id === externalLeadId)
-    );
-  }
-
   findLeadByContact(email, phone) {
     const normEmail = email ? email.trim().toLowerCase() : null;
     const normPhone = phone ? phone.replace(/[^0-9+]/g, "") : null;
@@ -698,25 +691,33 @@ class PersistentDataStore {
       (data.metadata && data.metadata.is_test)
     );
 
+    const orgId = data.organization_id || data.tenant_id || data.org_id || "default_tenant";
+
     const newLead = {
       // Primary Unified Schema Keys
       id,
       _id: id,
-      tenant_id: data.tenant_id || "tenant_default",
+      organization_id: orgId,
+      org_id: orgId,
+      tenant_id: orgId,
       full_name: fullName,
       first_name: firstName,
       last_name: lastName,
       email: data.email ? data.email.trim().toLowerCase() : "",
       phone: data.phone ? data.phone.trim() : "",
+      phoneE164: data.phoneE164 || (data.phone ? data.phone.trim() : ""),
       company: data.company || "Individual / Self",
       job_title: data.job_title || data.jobTitle || "",
       website: data.website || "",
       message: data.message || "",
       source,
+      source_provider: data.source_provider || platform,
       source_platform: platform,
       source_account_id: data.source_account_id || "",
       source_form_id: data.source_form_id || "",
+      form_id: data.form_id || data.source_form_id || "",
       external_lead_id: data.external_lead_id || data.metadata?.leadgen_id || data.metadata?.lead_id || "",
+      raw_payload: data.raw_payload || {},
       campaign_id: data.campaign_id || "",
       campaign_name: data.campaign_name || data.sourceCampaign || "Default Campaign",
       ad_id: data.ad_id || "",
