@@ -35,10 +35,34 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [priorityFilter, setPriorityFilter] = useState("ALL");
   const [sourceFilter, setSourceFilter] = useState("ALL");
+  const [providerFilter, setProviderFilter] = useState("ALL");
   const [assigneeFilter, setAssigneeFilter] = useState(
     currentUser?.role === "Sales Executive" ? currentUser.id : "ALL"
   );
   const [campaignFilter, setCampaignFilter] = useState("ALL");
+  const [newLeadIds, setNewLeadIds] = useState([]);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  const playChime = () => {
+    if (!soundEnabled || typeof window === "undefined") return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.25);
+    } catch {
+      // Ignore autoplay restrictions
+    }
+  };
 
   // Bulk selection state
   const [selectedLeadIds, setSelectedLeadIds] = useState([]);
@@ -52,6 +76,7 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
       if (statusFilter !== "ALL") queryParams.append("status", statusFilter);
       if (priorityFilter !== "ALL") queryParams.append("priority", priorityFilter);
       if (sourceFilter !== "ALL") queryParams.append("source", sourceFilter);
+      if (providerFilter !== "ALL") queryParams.append("sourceProvider", providerFilter);
       if (assigneeFilter !== "ALL") queryParams.append("assignedTo", assigneeFilter);
       if (searchQuery) queryParams.append("search", searchQuery);
 
@@ -73,11 +98,20 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
 
   useEffect(() => {
     fetchLeads();
-  }, [statusFilter, priorityFilter, sourceFilter, assigneeFilter, campaignFilter, searchQuery]);
+  }, [statusFilter, priorityFilter, sourceFilter, providerFilter, assigneeFilter, campaignFilter, searchQuery]);
 
   useEffect(() => {
     if (socket) {
-      socket.on("lead:created", () => fetchLeads());
+      socket.on("lead:created", (lead) => {
+        if (lead?.id) {
+          setNewLeadIds(prev => [lead.id, ...prev].slice(0, 20));
+          setTimeout(() => {
+            setNewLeadIds(prev => prev.filter(id => id !== lead.id));
+          }, 30000);
+        }
+        playChime();
+        fetchLeads();
+      });
       socket.on("lead:updated", () => fetchLeads());
       socket.on("lead:deleted", () => fetchLeads());
       socket.on("leads:bulk_assigned", () => fetchLeads());
@@ -363,6 +397,31 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
             <option value="CSV Import">CSV Import</option>
           </select>
 
+          <select
+            className="form-select"
+            value={providerFilter}
+            onChange={(e) => setProviderFilter(e.target.value)}
+            style={{ width: "auto", height: "36px", padding: "4px 10px", fontSize: "12.5px" }}
+          >
+            <option value="ALL">All Integrations</option>
+            <option value="meta">Meta Lead Ads</option>
+            <option value="google_ads">Google Ads</option>
+            <option value="website">Website Forms</option>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="exotel">Exotel</option>
+            <option value="google_sheets">Google Sheets</option>
+          </select>
+
+          <button
+            type="button"
+            className={`btn ${soundEnabled ? "btn-secondary" : "btn-ghost"}`}
+            onClick={() => setSoundEnabled(prev => !prev)}
+            title="Toggle new-lead chime alert"
+            style={{ height: "36px", padding: "4px 10px", fontSize: "12px" }}
+          >
+            {soundEnabled ? "🔔 Sound On" : "🔕 Muted"}
+          </button>
+
           {uniqueCampaigns.length > 0 && (
             <select
               className="form-select"
@@ -570,12 +629,17 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
                 {leads.length > 0 ? (
                   leads.map((lead) => {
                     const isSelected = selectedLeadIds.includes(lead.id);
+                    const isNewHighlight = newLeadIds.includes(lead.id);
                     const assignedRep = users.find(u => u.id === lead.assignedTo || u.id === lead.assigned_employee_id);
                     return (
                       <tr
                         key={lead.id}
                         onClick={() => onSelectLead(lead.id)}
-                        style={{ background: isSelected ? "rgba(99, 102, 241, 0.08)" : undefined }}
+                        style={{
+                          background: isNewHighlight
+                            ? "rgba(16, 185, 129, 0.12)"
+                            : (isSelected ? "rgba(99, 102, 241, 0.08)" : undefined)
+                        }}
                       >
                         <td style={{ textAlign: "center" }} onClick={(e) => toggleSelectLead(lead.id, e)}>
                           {isSelected ? (
@@ -586,7 +650,21 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
                         </td>
 
                         <td>
-                          <div style={{ fontWeight: 600, color: "#fff" }}>{lead.full_name || lead.name}</div>
+                          <div style={{ fontWeight: 600, color: "#fff", display: "flex", alignItems: "center", gap: "6px" }}>
+                            {lead.full_name || lead.name}
+                            {isNewHighlight && (
+                              <span style={{
+                                fontSize: "10px",
+                                fontWeight: 800,
+                                padding: "2px 6px",
+                                borderRadius: "999px",
+                                background: "#10b981",
+                                color: "#022c22"
+                              }}>
+                                NEW
+                              </span>
+                            )}
+                          </div>
                           <div style={{ fontSize: "11.5px", color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
                             {lead.phone || "No phone"}
                           </div>
@@ -633,9 +711,14 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
                         </td>
 
                         <td>
-                          <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+                          <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
                             {lead.campaign_name || lead.sourceCampaign || "Inbound"}
-                          </span>
+                          </div>
+                          {(lead.form_id || lead.source_form_id) && (
+                            <div style={{ fontSize: "10.5px", color: "var(--text-dim)" }}>
+                              Form: {lead.form_id || lead.source_form_id}
+                            </div>
+                          )}
                         </td>
 
                         <td>
@@ -652,7 +735,8 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
                         </td>
 
                         <td style={{ fontSize: "11.5px", color: "var(--text-dim)", whiteSpace: "nowrap" }}>
-                          {new Date(lead.createdAt).toLocaleDateString([], { month: "short", day: "numeric" })}
+                          <div>{new Date(lead.createdAt).toLocaleDateString([], { month: "short", day: "numeric" })}</div>
+                          <div style={{ fontSize: "10.5px" }}>{new Date(lead.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
                         </td>
 
                         <td style={{ textAlign: "right" }}>

@@ -26,16 +26,34 @@ export default function CallModal({ lead, onClose, onCallLogged }) {
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Auto transition from dialing to connected after 2.5 seconds
+  // Trigger per-org Exotel dialer if connected, otherwise transition simulated dialer
   useEffect(() => {
+    let cancelled = false;
+    if (lead?.id) {
+      fetch(`/api/leads/${lead.id}/dial`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentPhone: currentUser?.phone || "" })
+      })
+        .then(r => r.json())
+        .then(json => {
+          if (!cancelled && json.dialed) {
+            addToast({ type: "info", title: "Exotel Connected", message: `Bridging call to ${lead.phone}...` });
+          }
+        })
+        .catch(() => {});
+    }
     let timer;
     if (callState === "dialing") {
       timer = setTimeout(() => {
         setCallState("connected");
       }, 2500);
     }
-    return () => clearTimeout(timer);
-  }, [callState]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [callState, lead?.id]);
 
   // Call duration stopwatch
   useEffect(() => {

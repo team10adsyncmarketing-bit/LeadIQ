@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
+import { setActiveAuthHeaders } from "../lib/api.js";
 
 const AuthContext = createContext();
 
@@ -31,12 +32,17 @@ export const AuthProvider = ({ children }) => {
   };
 
   useEffect(() => {
+    setActiveAuthHeaders(currentUser);
+  }, [currentUser]);
+
+  useEffect(() => {
     fetchUsers();
   }, []);
 
   const switchUser = (userId) => {
     const selected = users.find(u => u.id === userId);
     if (selected) {
+      setActiveAuthHeaders(selected);
       setCurrentUser(selected);
     }
   };

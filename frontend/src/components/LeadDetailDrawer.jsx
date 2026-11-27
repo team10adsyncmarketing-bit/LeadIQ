@@ -37,6 +37,43 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
   const [followUpNotes, setFollowUpNotes] = useState("");
   const [isSubmittingFollowup, setIsSubmittingFollowup] = useState(false);
 
+  // WhatsApp Cloud API Composer State
+  const [waMessages, setWaMessages] = useState([]);
+  const [waWindowOpen, setWaWindowOpen] = useState(false);
+  const [waTemplates, setWaTemplates] = useState([]);
+  const [waTemplateNote, setWaTemplateNote] = useState(null);
+  const [waMode, setWaMode] = useState("template"); // 'text' | 'template'
+  const [waText, setWaText] = useState("");
+  const [waSelectedTemplate, setWaSelectedTemplate] = useState("");
+  const [waError, setWaError] = useState(null);
+  const [isSendingWa, setIsSendingWa] = useState(false);
+
+  const fetchWhatsAppThread = async () => {
+    if (!leadId) return;
+    try {
+      const [mRes, tRes] = await Promise.all([
+        fetch(`/api/integrations/whatsapp/messages/${leadId}`),
+        fetch("/api/integrations/whatsapp/templates")
+      ]);
+      const mJson = await mRes.json();
+      const tJson = await tRes.json();
+      if (mJson.success) {
+        setWaMessages(mJson.messages || []);
+        setWaWindowOpen(Boolean(mJson.windowOpen));
+        setWaMode(mJson.windowOpen ? "text" : "template");
+      }
+      if (tJson.success) {
+        setWaTemplates(tJson.templates || []);
+        setWaTemplateNote(tJson.note || null);
+        if (tJson.templates?.[0]?.name && !waSelectedTemplate) {
+          setWaSelectedTemplate(tJson.templates[0].name);
+        }
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  };
+
   const fetchLeadDetails = async () => {
     try {
       const res = await fetch(`/api/leads/${leadId}`);
@@ -52,8 +89,43 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
   };
 
   useEffect(() => {
-    if (leadId) fetchLeadDetails();
+    if (leadId) {
+      fetchLeadDetails();
+      fetchWhatsAppThread();
+    }
   }, [leadId]);
+
+  const handleSendWhatsApp = async (e) => {
+    e.preventDefault();
+    if (!lead) return;
+    setWaError(null);
+    setIsSendingWa(true);
+    try {
+      const res = await fetch("/api/integrations/whatsapp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: lead.id,
+          phone: lead.phone,
+          type: waMode,
+          text: waText,
+          templateName: waSelectedTemplate
+        })
+      });
+      const json = await res.json();
+      if (json.success) {
+        setWaText("");
+        addToast({ type: "success", title: "WhatsApp Sent", message: "Message queued via WhatsApp Cloud API." });
+        fetchWhatsAppThread();
+      } else {
+        setWaError(json.error || "Failed to send WhatsApp message.");
+      }
+    } catch (err) {
+      setWaError(err.message);
+    } finally {
+      setIsSendingWa(false);
+    }
+  };
 
   const handleStatusChange = async (newStatus) => {
     if (!lead) return;
@@ -444,6 +516,22 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
           >
             + Schedule Follow-up
           </button>
+          <button
+            onClick={() => { setActiveTab("whatsapp"); fetchWhatsAppThread(); }}
+            style={{
+              padding: "12px 18px",
+              background: "none",
+              border: "none",
+              borderBottom: activeTab === "whatsapp" ? "2px solid #22c55e" : "2px solid transparent",
+              color: activeTab === "whatsapp" ? "#fff" : "var(--text-muted)",
+              fontWeight: 600,
+              fontSize: "13px",
+              cursor: "pointer",
+              whiteSpace: "nowrap"
+            }}
+          >
+            WhatsApp ({waMessages.length})
+          </button>
         </div>
 
         {/* Tab Content */}
@@ -721,6 +809,124 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
                 <span>{isSubmittingFollowup ? "Scheduling..." : "Save Reminder & Notify Agent"}</span>
               </button>
             </form>
+          )}
+
+          {activeTab === "whatsapp" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div style={{
+                padding: "10px 14px",
+                borderRadius: "8px",
+                background: waWindowOpen ? "rgba(34, 197, 94, 0.1)" : "rgba(245, 158, 11, 0.1)",
+                border: `1px solid ${waWindowOpen ? "rgba(34, 197, 94, 0.3)" : "rgba(245, 158, 11, 0.3)"}`,
+                fontSize: "12.5px",
+                color: waWindowOpen ? "#4ade80" : "#fbbf24"
+              }}>
+                {waWindowOpen
+                  ? "24-hour WhatsApp session window is open — you can send free-text messages."
+                  : "Outside 24-hour customer reply window — choose an approved template message."}
+              </div>
+
+              {waTemplateNote && (
+                <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{waTemplateNote}</div>
+              )}
+
+              {waError && (
+                <div style={{
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  background: "rgba(239, 68, 68, 0.12)",
+                  color: "#f87171",
+                  fontSize: "12.5px"
+                }}>
+                  {waError}
+                </div>
+              )}
+
+              <div style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                maxHeight: "240px",
+                overflowY: "auto",
+                padding: "10px",
+                borderRadius: "8px",
+                background: "rgba(0,0,0,0.2)"
+              }}>
+                {waMessages.length === 0 ? (
+                  <div style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>
+                    No WhatsApp messages exchanged with this lead yet.
+                  </div>
+                ) : waMessages.map(m => (
+                  <div key={m.id} style={{
+                    alignSelf: m.direction === "outbound" ? "flex-end" : "flex-start",
+                    maxWidth: "85%",
+                    padding: "8px 12px",
+                    borderRadius: "10px",
+                    background: m.direction === "outbound" ? "rgba(34, 197, 94, 0.18)" : "rgba(255,255,255,0.06)",
+                    fontSize: "12.5px"
+                  }}>
+                    <div>{m.body}</div>
+                    <div style={{ fontSize: "10.5px", color: "var(--text-muted)", marginTop: "4px" }}>
+                      {m.status} · {new Date(m.created_at).toLocaleTimeString()}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleSendWhatsApp} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    className={`btn ${waMode === "text" ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => setWaMode("text")}
+                    style={{ fontSize: "12px" }}
+                  >
+                    Free-text (24h window)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${waMode === "template" ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => setWaMode("template")}
+                    style={{ fontSize: "12px" }}
+                  >
+                    Approved Template
+                  </button>
+                </div>
+
+                {waMode === "template" ? (
+                  waTemplates.length > 0 ? (
+                    <select
+                      className="form-select"
+                      value={waSelectedTemplate}
+                      onChange={e => setWaSelectedTemplate(e.target.value)}
+                    >
+                      {waTemplates.map(t => (
+                        <option key={t.name} value={t.name}>{t.name} ({t.language || "en_US"})</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="form-input"
+                      placeholder="Approved template name (e.g. hello_world)"
+                      value={waSelectedTemplate}
+                      onChange={e => setWaSelectedTemplate(e.target.value)}
+                    />
+                  )
+                ) : (
+                  <textarea
+                    className="form-textarea"
+                    rows={3}
+                    placeholder="Type a WhatsApp reply..."
+                    value={waText}
+                    onChange={e => setWaText(e.target.value)}
+                  />
+                )}
+
+                <button type="submit" className="btn btn-primary" disabled={isSendingWa}>
+                  <Send size={14} /> {isSendingWa ? "Sending..." : "Send WhatsApp Message"}
+                </button>
+              </form>
+            </div>
           )}
         </div>
       </div>
