@@ -1,4 +1,5 @@
 let ioInstance = null;
+let customBroadcaster = null;
 
 export function initSocket(io) {
   ioInstance = io;
@@ -12,8 +13,15 @@ export function initSocket(io) {
   });
 }
 
+export function setSocketBroadcaster(fn) {
+  customBroadcaster = fn;
+}
+
 export function broadcastEvent(event, payload) {
   if (ioInstance) {
     ioInstance.emit(event, payload);
+  }
+  if (customBroadcaster) {
+    customBroadcaster(event, payload);
   }
 }

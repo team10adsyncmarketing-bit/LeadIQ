@@ -1,7 +1,107 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { io } from "socket.io-client";
+import { getWebSocketUrl } from "../lib/api.js";
 
 const SocketContext = createContext();
+
+function createNativeSocketClient(wsUrl, onStatusChange) {
+  const listeners = new Map();
+  let ws = null;
+  let closedByUser = false;
+  let reconnectTimer = null;
+  let pingTimer = null;
+  let attempt = 0;
+
+  const emitLocal = (event, payload) => {
+    const callbacks = listeners.get(event);
+    if (!callbacks) return;
+    for (const cb of callbacks) {
+      try {
+        cb(payload);
+      } catch (err) {
+        console.error(`[Socket] Listener error for ${event}:`, err);
+      }
+    }
+  };
+
+  const connect = () => {
+    if (closedByUser) return;
+    ws = new WebSocket(wsUrl);
+
+    ws.addEventListener("open", () => {
+      attempt = 0;
+      console.log("[Socket] Connected to LeadFlow real-time hub");
+      onStatusChange(true);
+      emitLocal("connect");
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send("ping");
+        }
+      }, 25000);
+    });
+
+    ws.addEventListener("message", (evt) => {
+      if (evt.data === "pong") return;
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed && parsed.event) {
+          emitLocal(parsed.event, parsed.payload);
+        }
+      } catch {
+        // Ignore non-JSON messages
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      if (pingTimer) clearInterval(pingTimer);
+      onStatusChange(false);
+      emitLocal("disconnect");
+      if (!closedByUser) {
+        const delay = Math.min(1000 * Math.pow(2, attempt), 15000);
+        attempt += 1;
+        reconnectTimer = setTimeout(connect, delay);
+      }
+    });
+
+    ws.addEventListener("error", () => {
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
+    });
+  };
+
+  connect();
+
+  return {
+    on(event, cb) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(cb);
+    },
+    off(event, cb) {
+      if (!cb) {
+        listeners.delete(event);
+        return;
+      }
+      const set = listeners.get(event);
+      if (set) set.delete(cb);
+    },
+    disconnect() {
+      closedByUser = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  };
+}
 
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
@@ -21,25 +121,32 @@ export const SocketProvider = ({ children }) => {
   };
 
   useEffect(() => {
-    const socketInstance = io(window.location.origin, {
-      transports: ["websocket", "polling"]
-    });
+    const nativeWsUrl = getWebSocketUrl();
+    let socketInstance;
 
-    socketInstance.on("connect", () => {
-      console.log("[Socket] Connected to LeadFlow real-time hub");
-      setIsConnected(true);
-    });
+    if (nativeWsUrl) {
+      socketInstance = createNativeSocketClient(nativeWsUrl, setIsConnected);
+    } else {
+      socketInstance = io(window.location.origin, {
+        transports: ["websocket", "polling"]
+      });
 
-    socketInstance.on("disconnect", () => {
-      console.log("[Socket] Disconnected");
-      setIsConnected(false);
-    });
+      socketInstance.on("connect", () => {
+        console.log("[Socket] Connected to LeadFlow real-time hub");
+        setIsConnected(true);
+      });
+
+      socketInstance.on("disconnect", () => {
+        console.log("[Socket] Disconnected");
+        setIsConnected(false);
+      });
+    }
 
     socketInstance.on("notification:new", (data) => {
       addToast({
         type: "info",
-        title: data.title || "Notification",
-        message: data.message
+        title: data?.title || "Notification",
+        message: data?.message
       });
     });
 
@@ -47,7 +154,7 @@ export const SocketProvider = ({ children }) => {
       addToast({
         type: "success",
         title: "⚡ Inbound Lead Captured",
-        message: `${lead.name} from ${lead.company} via ${lead.source}`
+        message: `${lead?.name || "New Lead"} from ${lead?.company || "Unknown"} via ${lead?.source || "Inbound"}`
       });
     });
 

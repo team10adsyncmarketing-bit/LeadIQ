@@ -3,96 +3,116 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { v4 as uuidv4 } from "uuid";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DB_PATH = path.join(__dirname, "../../data/db.json");
+const DB_PATH = import.meta?.url
+  ? path.join(path.dirname(fileURLToPath(import.meta.url)), "../../data/db.json")
+  : "";
 
 class PersistentDataStore {
   constructor() {
     this.roundRobinIndex = 0;
-    this.load();
+    this.persistenceAdapter = null;
+    this.hydrated = false;
+    if (!globalThis.__CLOUDFLARE_WORKER__) {
+      this.load();
+    }
+  }
+
+  setPersistenceAdapter(adapter) {
+    this.persistenceAdapter = adapter;
+  }
+
+  hydrateFromObject(parsed) {
+    if (!parsed || typeof parsed !== "object") {
+      this.initEmpty();
+      this.hydrated = true;
+      return;
+    }
+    this.users = parsed.users || [];
+    this.teams = parsed.teams || [];
+    this.leads = parsed.leads || [];
+    this.activities = parsed.activities || [];
+    this.followUps = parsed.followUps || [];
+    this.notifications = parsed.notifications || [];
+    this.ingestionLogs = parsed.ingestionLogs || [];
+    this.assignmentRules = parsed.assignmentRules || [
+      {
+        id: "rule_whatsapp_direct",
+        name: "Route WhatsApp to Inbound Rep",
+        enabled: true,
+        priority: 1,
+        condition: { field: "source", operator: "equals", value: "WhatsApp" },
+        action: { type: "assign_user", targetId: "usr_rep_2" }
+      },
+      {
+        id: "rule_meta_high_priority",
+        name: "Route Social Ads to Team",
+        enabled: true,
+        priority: 2,
+        condition: { field: "source", operator: "contains", value: "Ads" },
+        action: { type: "round_robin_team", targetId: "team_direct_01" }
+      },
+      {
+        id: "rule_indiamart",
+        name: "Route IndiaMART Leads",
+        enabled: true,
+        priority: 3,
+        condition: { field: "source", operator: "equals", value: "IndiaMART" },
+        action: { type: "round_robin_team", targetId: "team_direct_01" }
+      },
+      {
+        id: "rule_justdial",
+        name: "Route Justdial Leads",
+        enabled: true,
+        priority: 4,
+        condition: { field: "source", operator: "equals", value: "Justdial" },
+        action: { type: "round_robin_team", targetId: "team_direct_01" }
+      }
+    ];
+    const defaultConns = this.getDefaultConnections();
+    this.connections = parsed.connections || defaultConns;
+    defaultConns.forEach(defConn => {
+      if (!this.connections.some(c => c.id === defConn.id)) {
+        this.connections.push(defConn);
+      }
+    });
+    this.events = parsed.events || [];
+    this.apiKeys = parsed.apiKeys || [];
+    this.fieldMappings = parsed.fieldMappings || {};
+    this.socialConnections = parsed.socialConnections || [];
+    this.socialSources = parsed.socialSources || [];
+    this.settings = parsed.settings || {
+      apiKey: "lf_live_" + uuidv4().replace(/-/g, "").slice(0, 20),
+      metaVerifyToken: "leadflow_meta_verify_secret_2026",
+      metaAppSecret: "",
+      metaAccessToken: "",
+      googleAdsKey: "leadflow_google_ads_key_2026",
+      whatsAppVerifyToken: "leadflow_whatsapp_verify_2026",
+      whatsAppAccessToken: "",
+      whatsAppPhoneNumberId: "",
+      linkedInClientId: "",
+      linkedInClientSecret: "",
+      linkedInAccessToken: "",
+      autoAssignNewLeads: true,
+      assignmentMethod: "rules",
+      appPublicUrl: process.env.APP_PUBLIC_URL || ""
+    };
+    this.hydrated = true;
   }
 
   load() {
     try {
-      if (fs.existsSync(DB_PATH)) {
+      if (DB_PATH && fs.existsSync(DB_PATH)) {
         const raw = fs.readFileSync(DB_PATH, "utf-8");
         const parsed = JSON.parse(raw);
-        this.users = parsed.users || [];
-        this.teams = parsed.teams || [];
-        this.leads = parsed.leads || [];
-        this.activities = parsed.activities || [];
-        this.followUps = parsed.followUps || [];
-        this.notifications = parsed.notifications || [];
-        this.ingestionLogs = parsed.ingestionLogs || [];
-        this.assignmentRules = parsed.assignmentRules || [
-          {
-            id: "rule_whatsapp_direct",
-            name: "Route WhatsApp to Inbound Rep",
-            enabled: true,
-            priority: 1,
-            condition: { field: "source", operator: "equals", value: "WhatsApp" },
-            action: { type: "assign_user", targetId: "usr_rep_2" }
-          },
-          {
-            id: "rule_meta_high_priority",
-            name: "Route Social Ads to Team",
-            enabled: true,
-            priority: 2,
-            condition: { field: "source", operator: "contains", value: "Ads" },
-            action: { type: "round_robin_team", targetId: "team_direct_01" }
-          },
-          {
-            id: "rule_indiamart",
-            name: "Route IndiaMART Leads",
-            enabled: true,
-            priority: 3,
-            condition: { field: "source", operator: "equals", value: "IndiaMART" },
-            action: { type: "round_robin_team", targetId: "team_direct_01" }
-          },
-          {
-            id: "rule_justdial",
-            name: "Route Justdial Leads",
-            enabled: true,
-            priority: 4,
-            condition: { field: "source", operator: "equals", value: "Justdial" },
-            action: { type: "round_robin_team", targetId: "team_direct_01" }
-          }
-        ];
-        const defaultConns = this.getDefaultConnections();
-        this.connections = parsed.connections || defaultConns;
-        defaultConns.forEach(defConn => {
-          if (!this.connections.some(c => c.id === defConn.id)) {
-            this.connections.push(defConn);
-          }
-        });
-        this.events = parsed.events || [];
-        this.apiKeys = parsed.apiKeys || [];
-        this.fieldMappings = parsed.fieldMappings || {};
-        this.socialConnections = parsed.socialConnections || [];
-        this.socialSources = parsed.socialSources || [];
-        this.settings = parsed.settings || {
-          apiKey: "lf_live_" + uuidv4().replace(/-/g, "").slice(0, 20),
-          metaVerifyToken: "leadflow_meta_verify_secret_2026",
-          metaAppSecret: "",
-          metaAccessToken: "",
-          googleAdsKey: "leadflow_google_ads_key_2026",
-          whatsAppVerifyToken: "leadflow_whatsapp_verify_2026",
-          whatsAppAccessToken: "",
-          whatsAppPhoneNumberId: "",
-          linkedInClientId: "",
-          linkedInClientSecret: "",
-          linkedInAccessToken: "",
-          autoAssignNewLeads: true,
-          assignmentMethod: "rules",
-          appPublicUrl: process.env.APP_PUBLIC_URL || ""
-        };
+        this.hydrateFromObject(parsed);
       } else {
         this.initEmpty();
+        this.hydrated = true;
       }
     } catch (err) {
       console.error("[DataStore] Error loading db.json, initializing clean state:", err);
       this.initEmpty();
+      this.hydrated = true;
     }
   }
 
@@ -396,32 +416,41 @@ class PersistentDataStore {
     this.initEmpty();
   }
 
+  serialize() {
+    return {
+      users: this.users,
+      teams: this.teams,
+      leads: this.leads,
+      activities: this.activities,
+      followUps: this.followUps,
+      notifications: this.notifications,
+      ingestionLogs: this.ingestionLogs,
+      connections: this.connections,
+      events: this.events,
+      apiKeys: this.apiKeys,
+      fieldMappings: this.fieldMappings,
+      socialConnections: this.socialConnections,
+      socialSources: this.socialSources,
+      assignmentRules: this.assignmentRules,
+      settings: this.settings
+    };
+  }
+
   save() {
     try {
-      const data = {
-        users: this.users,
-        teams: this.teams,
-        leads: this.leads,
-        activities: this.activities,
-        followUps: this.followUps,
-        notifications: this.notifications,
-        ingestionLogs: this.ingestionLogs,
-        connections: this.connections,
-        events: this.events,
-        apiKeys: this.apiKeys,
-        fieldMappings: this.fieldMappings,
-        socialConnections: this.socialConnections,
-        socialSources: this.socialSources,
-        assignmentRules: this.assignmentRules,
-        settings: this.settings
-      };
+      const data = this.serialize();
+      if (this.persistenceAdapter && typeof this.persistenceAdapter.save === "function") {
+        this.persistenceAdapter.save(data);
+        return;
+      }
+      if (!DB_PATH) return;
       const dir = path.dirname(DB_PATH);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
       fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), "utf-8");
     } catch (err) {
-      console.error("[DataStore] Failed to write db.json:", err);
+      console.error("[DataStore] Failed to persist store:", err);
     }
   }
 

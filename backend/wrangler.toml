@@ -1,0 +1,23 @@
+name = "leadflow-crm-api"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+[alias]
+express = "./src/workerExpressShim.js"
+cors = "./src/workerCorsShim.js"
+
+[vars]
+NODE_ENV = "production"
+DEFAULT_COUNTRY = "IN"
+DEFAULT_CURRENCY = "INR"
+TIMEZONE = "Asia/Kolkata"
+APP_PUBLIC_URL = "https://leadflow-crm-2vc.pages.dev"
+
+[[durable_objects.bindings]]
+name = "BACKEND_DO"
+class_name = "LeadFlowBackendDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LeadFlowBackendDO"]

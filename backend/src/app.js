@@ -1,0 +1,45 @@
+import express from "express";
+import cors from "cors";
+import apiRouter from "./routes/api.js";
+import integrationsRouter from "./routes/integrations.js";
+import webhooksRouter from "./routes/webhooks.js";
+import v1Router from "./routes/v1.js";
+import hubRouter from "./routes/hub.js";
+import oauthRouter from "./routes/oauth.js";
+
+/**
+ * Create and configure the Express application shared between Node.js and Cloudflare Workers.
+ */
+export function createApp() {
+  const app = express();
+
+  app.use(cors({
+    origin: (_origin, callback) => callback(null, true),
+    credentials: true
+  }));
+
+  // Body Parsers with 1MB safety limits for Cloudflare Workers compatibility
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+
+  // Health check endpoint
+  app.get("/health", (_req, res) => {
+    res.json({
+      status: "healthy",
+      platform: "LeadFlow CRM (LeadIQ 2.0)",
+      uptime: typeof process !== "undefined" && typeof process.uptime === "function" ? process.uptime() : 0,
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  // API Routes
+  app.use("/api/oauth", oauthRouter);
+  app.use("/api/webhooks", webhooksRouter);
+  app.use("/api/v1", v1Router);
+  app.use("/api/hub", hubRouter);
+  app.use("/api/integrations/hub", hubRouter);
+  app.use("/api/integrations", integrationsRouter);
+  app.use("/api", apiRouter);
+
+  return app;
+}

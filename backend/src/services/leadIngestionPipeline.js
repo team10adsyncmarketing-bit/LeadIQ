@@ -8,10 +8,11 @@ import { v4 as uuidv4 } from "uuid";
 // In-Memory Idempotency & Rate Limiting Cache
 const idempotencyCache = new Map(); // key -> { result, timestamp }
 const rateLimitCache = new Map();   // connectionId -> [timestamps]
+let lastCleanupAt = 0;
 
-// Cleanup expired cache entries every 5 minutes
-setInterval(() => {
-  const now = Date.now();
+function cleanupExpiredCaches(now = Date.now()) {
+  if (now - lastCleanupAt < 300000) return;
+  lastCleanupAt = now;
   for (const [key, val] of idempotencyCache.entries()) {
     if (now - val.timestamp > 60000) {
       idempotencyCache.delete(key);
@@ -25,7 +26,7 @@ setInterval(() => {
       rateLimitCache.set(connId, recent);
     }
   }
-}, 300000);
+}
 
 /**
  * Privyr-Style Lead Ingestion Service
@@ -39,6 +40,7 @@ export async function ingestLead({
   options = {}
 }) {
   const now = Date.now();
+  cleanupExpiredCaches(now);
   const orgId = options.orgId || "default_tenant";
   const defaultCountry = options.defaultCountry || process.env.DEFAULT_COUNTRY || "IN";
 
