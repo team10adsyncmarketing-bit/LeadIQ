@@ -32,5 +32,7 @@ max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 3
 
-[triggers]
-crons = ["*/15 * * * *"]
+# Account is currently at the Workers Free limit of 5 cron triggers (code 10072).
+# Free an unused cron trigger or upgrade to Workers Paid, then uncomment:
+# [triggers]
+# crons = ["*/15 * * * *"]
