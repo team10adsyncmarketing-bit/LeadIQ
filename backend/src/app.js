@@ -3,6 +3,7 @@ import cors from "cors";
 import { resolveAuthContext } from "./middleware/auth.js";
 import apiRouter from "./routes/api.js";
 import integrationsRouter from "./routes/integrations.js";
+import privyrRouter, { publicLeadsRouter } from "./routes/privyrIntegrations.js";
 import webhooksRouter from "./routes/webhooks.js";
 import v1Router from "./routes/v1.js";
 import hubRouter from "./routes/hub.js";
@@ -40,11 +41,13 @@ export function createApp() {
   });
 
   // API Routes
+  app.use("/api/public", publicLeadsRouter);
   app.use("/api/oauth", oauthRouter);
   app.use("/api/webhooks", webhooksRouter);
   app.use("/api/v1", v1Router);
   app.use("/api/hub", hubRouter);
   app.use("/api/integrations/hub", hubRouter);
+  app.use("/api/integrations", privyrRouter);
   app.use("/api/integrations", integrationsRouter);
   app.use("/api", apiRouter);
 

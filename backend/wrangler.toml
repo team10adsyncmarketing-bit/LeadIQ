@@ -21,3 +21,16 @@ class_name = "LeadFlowBackendDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LeadFlowBackendDO"]
+
+[[queues.producers]]
+queue = "leadflow-integrations-queue"
+binding = "INTEGRATION_QUEUE"
+
+[[queues.consumers]]
+queue = "leadflow-integrations-queue"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+
+[triggers]
+crons = ["*/15 * * * *"]

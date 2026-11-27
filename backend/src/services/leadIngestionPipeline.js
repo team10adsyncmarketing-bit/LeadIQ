@@ -10,6 +10,13 @@ const idempotencyCache = new Map(); // key -> { result, timestamp }
 const rateLimitCache = new Map();   // connectionId -> [timestamps]
 let lastCleanupAt = 0;
 
+const postIngestHooks = [];
+export function registerPostIngestHook(fn) {
+  if (typeof fn === "function" && !postIngestHooks.includes(fn)) {
+    postIngestHooks.push(fn);
+  }
+}
+
 function cleanupExpiredCaches(now = Date.now()) {
   if (now - lastCleanupAt < 300000) return;
   lastCleanupAt = now;
@@ -378,6 +385,12 @@ export async function ingestLead({
       leadId: leadRecord.id,
       error: null
     });
+
+    for (const hook of postIngestHooks) {
+      Promise.resolve(hook(orgId, leadRecord)).catch(err => {
+        console.error("[PostIngestHook] Error:", err.message);
+      });
+    }
 
     const result = {
       success: true,

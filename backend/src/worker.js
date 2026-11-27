@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import { createApp } from "./app.js";
 import { store } from "./store/index.js";
 import { setSocketBroadcaster } from "./services/socketService.js";
+import { processQueuedWebhookEvent, runScheduledMaintenance } from "./services/providerSyncService.js";
 
 const app = createApp();
 
@@ -15,14 +16,27 @@ const ENV_KEYS = [
   "TIMEZONE",
   "ENCRYPTION_KEY",
   "TOKEN_ENCRYPTION_KEY",
+  "INTEGRATION_ENCRYPTION_KEY",
+  "OAUTH_STATE_SECRET",
   "META_APP_ID",
   "META_APP_SECRET",
   "META_VERIFY_TOKEN",
+  "META_WEBHOOK_VERIFY_TOKEN",
+  "META_APP_REDIRECT_URI",
+  "WHATSAPP_APP_ID",
+  "WHATSAPP_APP_SECRET",
+  "WHATSAPP_WEBHOOK_VERIFY_TOKEN",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
+  "GOOGLE_OAUTH_CLIENT_ID",
+  "GOOGLE_OAUTH_CLIENT_SECRET",
+  "GOOGLE_OAUTH_REDIRECT_URI",
   "GOOGLE_DEVELOPER_TOKEN",
+  "GOOGLE_ADS_DEVELOPER_TOKEN",
   "LINKEDIN_CLIENT_ID",
   "LINKEDIN_CLIENT_SECRET",
+  "TIKTOK_CLIENT_KEY",
+  "TIKTOK_CLIENT_SECRET",
   "INDIAMART_GLUSR_MOBILE",
   "INDIAMART_CRM_KEY",
   "JUSTDIAL_API_KEY",
@@ -93,6 +107,29 @@ export class LeadFlowBackendDO extends DurableObject {
 
   async fetch(request) {
     this.ensureInitialized();
+    globalThis.__CLOUDFLARE_QUEUE__ = this.env.INTEGRATION_QUEUE || null;
+    globalThis.__CLOUDFLARE_EXEC_CTX__ = this.ctx;
+
+    const url = new URL(request.url);
+
+    // Internal Queue consumer endpoint
+    if (url.pathname === "/__internal/queue" && request.method === "POST") {
+      const { eventId } = await request.json();
+      const outcome = await processQueuedWebhookEvent(eventId);
+      return new Response(JSON.stringify(outcome), {
+        status: outcome.ok ? 200 : 500,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+
+    // Internal Cron Trigger endpoint
+    if (url.pathname === "/__internal/cron" && request.method === "POST") {
+      const summary = await runScheduledMaintenance();
+      return new Response(JSON.stringify({ success: true, summary }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
 
     const upgrade = request.headers.get("Upgrade");
     if (upgrade && upgrade.toLowerCase() === "websocket") {
@@ -140,5 +177,32 @@ export default {
     const id = env.BACKEND_DO.idFromName("global");
     const stub = env.BACKEND_DO.get(id);
     return stub.fetch(request);
+  },
+
+  async queue(batch, env) {
+    const id = env.BACKEND_DO.idFromName("global");
+    const stub = env.BACKEND_DO.get(id);
+    for (const msg of batch.messages) {
+      const eventId = msg.body?.eventId;
+      if (!eventId) {
+        msg.ack();
+        continue;
+      }
+      const res = await stub.fetch("https://do/__internal/queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId })
+      });
+      if (res.ok) msg.ack();
+      else msg.retry();
+    }
+  },
+
+  async scheduled(_event, env, ctx) {
+    const id = env.BACKEND_DO.idFromName("global");
+    const stub = env.BACKEND_DO.get(id);
+    ctx.waitUntil(
+      stub.fetch("https://do/__internal/cron", { method: "POST" })
+    );
   }
 };

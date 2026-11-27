@@ -8,6 +8,7 @@ import {
   bulkAssignLeads
 } from "../services/assignmentEngine.js";
 import { broadcastEvent } from "../services/socketService.js";
+import { dialWithOrgExotel } from "../services/providerSyncService.js";
 import { v4 as uuidv4 } from "uuid";
 
 const router = express.Router();
@@ -561,6 +562,22 @@ router.get("/activities", (req, res) => {
 router.get("/activities/:leadId", (req, res) => {
   const list = store.getActivities(100).filter(a => a.leadId === req.params.leadId);
   res.json({ success: true, count: list.length, data: list });
+});
+
+// Click-to-Dial via Per-Organization Exotel Integration (falls back cleanly if not connected)
+router.post("/leads/:id/dial", async (req, res) => {
+  const orgId = req.auth?.organizationId || "default_tenant";
+  const lead = store.getLeadById(req.params.id);
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, message: "Lead not found" });
+  }
+  const agent = req.body?.agentPhone || store.getUserById(req.auth?.userId)?.phone || "";
+  try {
+    const result = await dialWithOrgExotel(orgId, { from: agent, to: lead.phone });
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
 });
 
 // Call Management (Click-to-Call, Duration, Outcome)

@@ -1,9 +1,27 @@
 import express from "express";
 import { store } from "../store/index.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
-import { hmacSha256, timingSafeEqualWeb } from "../utils/crypto.js";
+import { hmacSha256, timingSafeEqualWeb, verifyMetaSignature } from "../utils/crypto.js";
+import { processQueuedWebhookEvent } from "../services/providerSyncService.js";
 
 const router = express.Router();
+
+async function dispatchWebhookEvent(eventId) {
+  if (globalThis.__CLOUDFLARE_QUEUE__) {
+    try {
+      await globalThis.__CLOUDFLARE_QUEUE__.send({ eventId });
+      return;
+    } catch (err) {
+      console.warn("[Webhooks] Queue send failed, running inline fallback:", err.message);
+    }
+  }
+  const work = processQueuedWebhookEvent(eventId);
+  if (globalThis.__CLOUDFLARE_EXEC_CTX__ && typeof globalThis.__CLOUDFLARE_EXEC_CTX__.waitUntil === "function") {
+    globalThis.__CLOUDFLARE_EXEC_CTX__.waitUntil(work);
+  } else {
+    await work;
+  }
+}
 
 // ==============================================================================
 // 1. UNIVERSAL WEBHOOK: POST /api/webhooks/leads/:connection_id
@@ -61,7 +79,11 @@ router.get("/meta", (req, res) => {
   const token = req.query["hub.verify_token"];
   const challenge = req.query["hub.challenge"];
 
-  const configuredToken = store.getSettings()?.metaVerifyToken || "leadflow_meta_verify_secret_2026";
+  const configuredToken =
+    process.env.META_WEBHOOK_VERIFY_TOKEN ||
+    process.env.META_VERIFY_TOKEN ||
+    store.getSettings()?.metaVerifyToken ||
+    "leadflow_meta_verify_secret_2026";
 
   if (mode === "subscribe" && token === configuredToken) {
     return res.status(200).send(challenge);
@@ -71,52 +93,166 @@ router.get("/meta", (req, res) => {
 
 router.post("/meta", async (req, res) => {
   const settings = store.getSettings();
+  const appSecret = process.env.META_APP_SECRET || settings?.metaAppSecret || "";
   const signature = req.headers["x-hub-signature-256"];
+  const rawBodyString = req.rawBody || JSON.stringify(req.body || {});
 
-  // Webhook Signature verification via Web Crypto HMAC-SHA256 if secret configured
-  if (settings?.metaAppSecret && signature) {
-    const rawBodyString = JSON.stringify(req.body);
-    const expectedSig = "sha256=" + await hmacSha256(settings.metaAppSecret, rawBodyString);
-    if (!timingSafeEqualWeb(signature, expectedSig)) {
+  if (appSecret) {
+    const valid = await verifyMetaSignature(rawBodyString, signature, appSecret);
+    if (!valid) {
       return res.status(401).json({ error: "Invalid Meta HMAC signature." });
     }
   }
 
-  const entries = req.body.entry || [];
+  const entries = req.body?.entry || [];
   for (const entry of entries) {
-    const changes = entry.changes || [];
-    for (const change of changes) {
-      if (change.field === "leadgen") {
+    for (const change of entry.changes || []) {
+      if (change.field === "leadgen" && change.value) {
         const val = change.value;
-        const matchedSource = store.findSocialSourceByFormId(val.form_id) || store.findSocialSourceByPageId(val.page_id);
-        const orgId = matchedSource?.org_id || "default_tenant";
+        const leadSource = store.findLeadSourceByExternal("meta", val.page_id, val.form_id);
+        const socialSource = store.findSocialSourceByFormId(val.form_id) || store.findSocialSourceByPageId(val.page_id);
+        const orgId = leadSource?.organization_id || socialSource?.org_id || "default_tenant";
+        const integration = leadSource?.integration_id
+          ? store.getIntegration(orgId, leadSource.integration_id)
+          : store.getIntegration(orgId, "meta");
 
-        await ingestLead({
-          connectionId: "conn_facebook_leads",
-          source: "Facebook & Instagram Lead Ads",
+        const extEventId = `meta:${val.leadgen_id || `${val.page_id}_${entry.time || Date.now()}`}`;
+        const { event, duplicate } = store.recordWebhookEvent({
+          provider: "meta",
+          external_event_id: extEventId,
+          organization_id: orgId,
+          integration_id: integration?.id || null,
           payload: {
-            lead_id: val.leadgen_id,
-            form_id: val.form_id,
-            page_id: val.page_id,
-            ad_id: val.ad_id,
-            campaign_id: val.campaign_id,
-            name: val.full_name || val.name || `Meta Lead #${val.leadgen_id}`,
-            email: val.email || `lead_${val.leadgen_id}@meta-leads.com`,
-            phone: val.phone_number || val.phone || "",
-            company: val.company_name || "Social Prospect"
+            leadgenId: val.leadgen_id,
+            pageId: val.page_id,
+            formId: val.form_id,
+            adId: val.ad_id,
+            campaignId: val.campaign_id,
+            raw: val
           },
-          headers: req.headers,
-          options: { orgId }
+          status: "received"
         });
 
-        if (matchedSource) {
-          store.incrementSocialSourceLead(matchedSource.id);
+        if (!duplicate) {
+          // If inline payload already has full contact fields (local/sandbox tests) without Graph token, ingest directly; otherwise queue Graph fetch
+          if (!integration && (val.full_name || val.name || val.phone_number || val.email)) {
+            await ingestLead({
+              connectionId: "conn_facebook_leads",
+              source: "Facebook & Instagram Lead Ads",
+              payload: {
+                external_lead_id: val.leadgen_id,
+                form_id: val.form_id,
+                page_id: val.page_id,
+                ad_id: val.ad_id,
+                campaign_id: val.campaign_id,
+                name: val.full_name || val.name || `Meta Lead #${val.leadgen_id}`,
+                email: val.email || "",
+                phone: val.phone_number || val.phone || "",
+                company: val.company_name || "Social Prospect"
+              },
+              headers: req.headers,
+              options: { orgId, sourceProvider: "meta" }
+            });
+            store.updateWebhookEvent(event.id, { status: "processed", attempts: 1 });
+          } else {
+            await dispatchWebhookEvent(event.id);
+          }
+        }
+
+        if (socialSource) {
+          store.incrementSocialSourceLead(socialSource.id);
         }
       }
     }
   }
 
   return res.status(200).send("EVENT_RECEIVED");
+});
+
+// ==============================================================================
+// 2B. WHATSAPP BUSINESS CLOUD API WEBHOOK: GET & POST /api/webhooks/whatsapp
+// ==============================================================================
+router.get("/whatsapp", (req, res) => {
+  const mode = req.query["hub.mode"];
+  const token = req.query["hub.verify_token"];
+  const challenge = req.query["hub.challenge"];
+  const configuredToken =
+    process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN ||
+    process.env.META_WEBHOOK_VERIFY_TOKEN ||
+    "leadflow_whatsapp_verify_2026";
+
+  if (mode === "subscribe" && token === configuredToken) {
+    return res.status(200).send(challenge);
+  }
+  return res.status(403).send("Verification token mismatch");
+});
+
+router.post("/whatsapp", async (req, res) => {
+  const appSecret = process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET || "";
+  const signature = req.headers["x-hub-signature-256"];
+  const rawBodyString = req.rawBody || JSON.stringify(req.body || {});
+
+  if (appSecret) {
+    const valid = await verifyMetaSignature(rawBodyString, signature, appSecret);
+    if (!valid) {
+      return res.status(401).json({ error: "Invalid WhatsApp HMAC signature." });
+    }
+  }
+
+  const entries = req.body?.entry || [];
+  const phoneNumberId = entries?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id || "";
+  const integration = phoneNumberId
+    ? store.findIntegrationByConfig("whatsapp", i => i.config?.phoneNumberId === phoneNumberId)
+    : null;
+  const orgId = integration?.organization_id || "default_tenant";
+  const firstMsgId = entries?.[0]?.changes?.[0]?.value?.messages?.[0]?.id
+    || entries?.[0]?.changes?.[0]?.value?.statuses?.[0]?.id
+    || `${Date.now()}`;
+
+  const { event, duplicate } = store.recordWebhookEvent({
+    provider: "whatsapp",
+    external_event_id: `wa:${firstMsgId}`,
+    organization_id: orgId,
+    integration_id: integration?.id || null,
+    payload: req.body || {},
+    status: "received"
+  });
+
+  if (!duplicate) {
+    await dispatchWebhookEvent(event.id);
+  }
+  return res.status(200).send("EVENT_RECEIVED");
+});
+
+// ==============================================================================
+// 3. GOOGLE ADS LEAD FORM WEBHOOK: POST /api/webhooks/google-ads (and /google)
+// ==============================================================================
+router.post("/google-ads", async (req, res) => {
+  const body = req.body || {};
+  const googleKey = body.google_key || req.headers["x-google-key"] || req.query.key || "";
+  const integration = googleKey
+    ? store.findIntegrationByConfig("google_ads", i => i.config?.webhookKey === googleKey)
+    : null;
+
+  if (!integration && googleKey) {
+    return res.status(401).json({ success: false, error: "Invalid google_key for Google Ads webhook." });
+  }
+
+  const orgId = integration?.organization_id || "default_tenant";
+  const extId = `gads:${body.lead_id || Date.now()}`;
+  const { event, duplicate } = store.recordWebhookEvent({
+    provider: "google_ads",
+    external_event_id: extId,
+    organization_id: orgId,
+    integration_id: integration?.id || null,
+    payload: body,
+    status: "received"
+  });
+
+  if (!duplicate) {
+    await dispatchWebhookEvent(event.id);
+  }
+  return res.status(200).json({ success: true, eventId: event.id, duplicate });
 });
 
 // ==============================================================================
