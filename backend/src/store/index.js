@@ -480,7 +480,7 @@ class PersistentDataStore {
       const data = this.serialize();
       if (this.persistenceAdapter && typeof this.persistenceAdapter.save === "function") {
         this.persistenceAdapter.save(data);
-        return;
+        if (this.persistenceAdapter.skipLocalFs !== false) return;
       }
       if (!DB_PATH) return;
       const dir = path.dirname(DB_PATH);

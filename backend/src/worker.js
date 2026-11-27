@@ -4,11 +4,13 @@ import { createApp } from "./app.js";
 import { store } from "./store/index.js";
 import { setSocketBroadcaster } from "./services/socketService.js";
 import { processQueuedWebhookEvent, runScheduledMaintenance } from "./services/providerSyncService.js";
+import { isNeonConfigured, loadStateFromNeon, enqueueNeonSync } from "./db/neon.js";
 
 const app = createApp();
 
 const ENV_KEYS = [
   "NODE_ENV",
+  "DATABASE_URL",
   "APP_PUBLIC_URL",
   "FRONTEND_URL",
   "DEFAULT_COUNTRY",
@@ -49,64 +51,97 @@ export class LeadFlowBackendDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.initialized = false;
+    this.initPromise = null;
   }
 
-  ensureInitialized() {
+  async ensureInitialized() {
     if (this.initialized) return;
+    if (this.initPromise) return this.initPromise;
 
-    if (typeof process !== "undefined" && process.env && this.env) {
-      for (const key of ENV_KEYS) {
-        if (this.env[key] !== undefined && this.env[key] !== "") {
-          process.env[key] = String(this.env[key]);
+    this.initPromise = (async () => {
+      if (typeof process !== "undefined" && process.env && this.env) {
+        for (const key of ENV_KEYS) {
+          if (this.env[key] !== undefined && this.env[key] !== "") {
+            process.env[key] = String(this.env[key]);
+          }
         }
       }
-    }
 
-    this.ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-    );
+      this.ctx.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+      );
 
-    store.setPersistenceAdapter({
-      save: (data) => {
-        this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
-          "db_json",
-          JSON.stringify(data)
-        );
-      }
-    });
+      store.setPersistenceAdapter({
+        save: (data) => {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+            "db_json",
+            JSON.stringify(data)
+          );
+          if (isNeonConfigured()) {
+            this.ctx.waitUntil(enqueueNeonSync(data));
+          }
+        }
+      });
 
-    const rows = this.ctx.storage.sql
-      .exec("SELECT value FROM kv WHERE key = ?", "db_json")
-      .toArray();
-
-    if (rows.length > 0 && rows[0].value) {
-      try {
-        store.hydrateFromObject(JSON.parse(rows[0].value));
-      } catch (err) {
-        console.error("[DO] Failed to parse stored db_json, resetting:", err);
-        store.initEmpty();
-      }
-    } else {
-      store.initEmpty();
-    }
-
-    setSocketBroadcaster((event, payload) => {
-      const msg = JSON.stringify({ event, payload });
-      for (const ws of this.ctx.getWebSockets()) {
+      let hydratedFromNeon = false;
+      if (isNeonConfigured()) {
         try {
-          ws.send(msg);
-        } catch {
-          // Ignore closed or broken WebSocket connections
+          const neonSnapshot = await loadStateFromNeon();
+          if (neonSnapshot) {
+            store.hydrateFromObject(neonSnapshot);
+            hydratedFromNeon = true;
+          }
+        } catch (err) {
+          console.error("[DO] Failed loading state from Neon, falling back to DO SQLite:", err.message);
         }
       }
-    });
 
-    this.initialized = true;
+      if (!hydratedFromNeon) {
+        const rows = this.ctx.storage.sql
+          .exec("SELECT value FROM kv WHERE key = ?", "db_json")
+          .toArray();
+
+        if (rows.length > 0 && rows[0].value) {
+          try {
+            store.hydrateFromObject(JSON.parse(rows[0].value));
+          } catch (err) {
+            console.error("[DO] Failed to parse stored db_json, resetting:", err);
+            store.initEmpty();
+          }
+        } else {
+          store.initEmpty();
+        }
+
+        if (isNeonConfigured()) {
+          this.ctx.waitUntil(enqueueNeonSync(store.serialize()));
+        }
+      }
+
+      setSocketBroadcaster((event, payload) => {
+        const msg = JSON.stringify({ event, payload });
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            ws.send(msg);
+          } catch {
+            // Ignore closed or broken WebSocket connections
+          }
+        }
+      });
+
+      this.initialized = true;
+    })();
+
+    try {
+      await this.initPromise;
+    } catch (err) {
+      this.initPromise = null;
+      throw err;
+    }
   }
 
   async fetch(request) {
-    this.ensureInitialized();
+    await this.ensureInitialized();
     globalThis.__CLOUDFLARE_QUEUE__ = this.env.INTEGRATION_QUEUE || null;
     globalThis.__CLOUDFLARE_EXEC_CTX__ = this.ctx;
 

@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import { resolveAuthContext } from "./middleware/auth.js";
+import { checkNeonHealth } from "./db/neon.js";
 import apiRouter from "./routes/api.js";
 import integrationsRouter from "./routes/integrations.js";
 import privyrRouter, { publicLeadsRouter } from "./routes/privyrIntegrations.js";
@@ -30,11 +31,13 @@ export function createApp() {
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
   app.use(resolveAuthContext);
 
-  // Health check endpoint
-  app.get("/health", (_req, res) => {
+  // Health check endpoint (includes Neon Postgres status when configured)
+  app.get("/health", async (_req, res) => {
+    const db = await checkNeonHealth();
     res.json({
       status: "healthy",
       platform: "LeadFlow CRM (LeadIQ 2.0)",
+      database: db,
       uptime: typeof process !== "undefined" && typeof process.uptime === "function" ? process.uptime() : 0,
       timestamp: new Date().toISOString()
     });
