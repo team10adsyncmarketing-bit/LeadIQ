@@ -110,7 +110,10 @@ export class LeadFlowBackendDO extends DurableObject {
 
   webSocketClose(ws, code, reason) {
     try {
-      ws.close(code, reason);
+      const safeCode = (typeof code === "number" && code >= 1000 && code !== 1005 && code !== 1006 && code !== 1015)
+        ? code
+        : 1000;
+      ws.close(safeCode, reason || "Normal closure");
     } catch {
       // Ignore
     }
