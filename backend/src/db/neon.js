@@ -18,6 +18,9 @@ export function getSql() {
   const url = getDatabaseUrl();
   if (!url) return null;
   if (!cachedSql || cachedConnStr !== url) {
+    if (!url.includes("-pooler.")) {
+      console.warn("[Neon] Notice: DATABASE_URL does not appear to use a pooled (-pooler) endpoint; pooled connections are recommended for Cloudflare Workers.");
+    }
     cachedSql = neon(url);
     cachedConnStr = url;
     schemaReady = false;
@@ -384,6 +387,8 @@ export async function checkNeonHealth() {
     await sql.query("SELECT 1 AS ok");
     return { configured: true, connected: true, provider: "neon_postgres" };
   } catch (err) {
-    return { configured: true, connected: false, provider: "neon_postgres", error: err.message };
+    const safeMsg = String(err?.message || "Connection error").replace(/postgres(?:ql)?:\/\/[^\s]+/gi, "[REDACTED_DB_URL]");
+    console.error("[Neon] Health check failed:", safeMsg);
+    return { configured: true, connected: false, provider: "neon_postgres", error: safeMsg };
   }
 }

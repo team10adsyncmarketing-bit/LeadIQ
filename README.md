@@ -11,9 +11,10 @@
 ```bash
 cd backend
 npm install
+# Copy backend/.env.example to backend/.env and set DATABASE_URL (pooled Neon PostgreSQL URL)
 npm start
 ```
-*Backend runs on `http://localhost:5000` with WebSocket support.*
+*Backend runs on `http://localhost:5000` with WebSocket support. The app runs purely from `DATABASE_URL` via `@neondatabase/serverless` — `neon login` / the Neon CLI is completely optional and only needed for CLI-based branch or database management.*
 
 ### 2. Start Frontend App
 ```bash
