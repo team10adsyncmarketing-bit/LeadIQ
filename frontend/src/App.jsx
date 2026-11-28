@@ -4,6 +4,7 @@ import { SocketProvider, useSocket } from "./context/SocketContext";
 
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
+import AuthScreen from "./components/AuthScreen";
 import LeadDetailDrawer from "./components/LeadDetailDrawer";
 import CallModal from "./components/CallModal";
 import AddLeadModal from "./components/AddLeadModal";
@@ -22,7 +23,7 @@ import PrivacyPolicyView from "./views/PrivacyPolicyView";
 import DataDeletionView from "./views/DataDeletionView";
 
 function MainApp() {
-  const { currentUser } = useAuth();
+  const { currentUser, loading } = useAuth();
   const { addToast } = useSocket();
 
   const [currentTab, setCurrentTab] = useState(() => {
@@ -42,6 +43,18 @@ function MainApp() {
   const [isAddLeadOpen, setIsAddLeadOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isSandboxOpen, setIsSandboxOpen] = useState(false);
+
+  if (loading) {
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)" }}>
+        Loading workspace...
+      </div>
+    );
+  }
+
+  if (!currentUser && currentTab !== "privacy" && currentTab !== "data-deletion") {
+    return <AuthScreen />;
+  }
 
   const handleTriggerRoundRobin = async () => {
     try {

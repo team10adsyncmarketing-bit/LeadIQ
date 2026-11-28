@@ -5,6 +5,7 @@ import {
   RotateCcw, 
   Zap, 
   UserCheck, 
+  LogOut,
   Sparkles,
   UploadCloud,
   ChevronDown,
@@ -24,7 +25,7 @@ export default function Header({
   onTriggerRoundRobin,
   onToggleMobileSidebar
 }) {
-  const { users, currentUser, switchUser } = useAuth();
+  const { currentUser, organization, logout } = useAuth();
   const { addToast, socket } = useSocket();
   const [isResetting, setIsResetting] = useState(false);
 
@@ -34,6 +35,7 @@ export default function Header({
   const notifRef = useRef(null);
 
   const fetchNotifications = async () => {
+    if (!currentUser) return;
     try {
       const res = await fetch("/api/notifications");
       const json = await res.json();
@@ -286,54 +288,49 @@ export default function Header({
           )}
         </div>
 
-        {/* Persona Switcher Dropdown */}
+        {/* Authenticated User Identity & Tenant Badge */}
         <div style={{
           display: "flex",
           alignItems: "center",
           background: "rgba(255, 255, 255, 0.05)",
           border: "1px solid var(--border-medium)",
           borderRadius: "var(--radius-md)",
-          padding: "4px 10px",
+          padding: "5px 10px",
           gap: "8px"
         }}>
           <UserCheck size={16} color="var(--primary-400)" />
           <div style={{ display: "flex", flexDirection: "column" }}>
             <span style={{ fontSize: "10px", color: "var(--text-dim)", textTransform: "uppercase", fontWeight: 700 }}>
-              Viewing As:
+              {organization?.name || currentUser?.role || "Workspace"}
             </span>
-            <select
-              id="role-persona-switcher"
-              value={currentUser?.id || ""}
-              onChange={(e) => switchUser(e.target.value)}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#fff",
-                fontWeight: 600,
-                fontSize: "12.5px",
-                outline: "none",
-                cursor: "pointer"
-              }}
-            >
-              {users.map(u => (
-                <option key={u.id} value={u.id} style={{ background: "#161d31", color: "#fff" }}>
-                  {u.name} ({u.role})
-                </option>
-              ))}
-            </select>
+            <span style={{ color: "#fff", fontWeight: 600, fontSize: "12.5px" }}>
+              {currentUser?.name} ({currentUser?.role})
+            </span>
           </div>
         </div>
 
-        {/* Reset button */}
+        {/* Sign Out button */}
         <button
-          id="btn-reset-demo"
-          onClick={handleReset}
-          disabled={isResetting}
+          id="btn-logout"
+          onClick={logout}
           className="btn-icon btn-secondary"
-          title="Reset database to sample demo data"
+          title="Sign out"
         >
-          <RotateCcw size={15} color="var(--text-muted)" />
+          <LogOut size={15} color="var(--text-muted)" />
         </button>
+
+        {/* Reset button (Admins only) */}
+        {(currentUser?.role === "Admin" || currentUser?.role === "admin" || currentUser?.role === "super_admin") && (
+          <button
+            id="btn-reset-demo"
+            onClick={handleReset}
+            disabled={isResetting}
+            className="btn-icon btn-secondary"
+            title="Reset database to sample demo data"
+          >
+            <RotateCcw size={15} color="var(--text-muted)" />
+          </button>
+        )}
       </div>
     </header>
   );

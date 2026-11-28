@@ -23,7 +23,6 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
-import { apiUrl } from "../lib/api.js";
 
 const PROVIDER_ICONS = {
   meta: { icon: Share2, color: "#3b82f6", bg: "rgba(59, 130, 246, 0.14)" },
@@ -697,14 +696,30 @@ export default function SocialIntegrationsView() {
                     <p style={{ margin: "0 0 8px" }}>
                       <strong>Elementor Pro / Webflow / Zapier / Make:</strong> Point your form webhook POST action to the URL above.
                     </p>
-                    <a
-                      href={apiUrl("/api/integrations/website/wordpress-plugin.php")}
-                      download="leadiq-website-forms.php"
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await fetch("/api/integrations/website/wordpress-plugin.php");
+                          if (!res.ok) throw new Error("Download failed");
+                          const blob = await res.blob();
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = "leadiq-website-forms.php";
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          URL.revokeObjectURL(url);
+                        } catch (err) {
+                          addToast({ type: "error", title: "Download Failed", message: err.message });
+                        }
+                      }}
                       className="btn btn-secondary"
                       style={{ display: "inline-flex", alignItems: "center", gap: "6px", textDecoration: "none", fontSize: "12px" }}
                     >
                       <Download size={14} /> Download WordPress Plugin (.php)
-                    </a>
+                    </button>
                   </div>
                 )}
 
