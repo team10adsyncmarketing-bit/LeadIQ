@@ -1,5 +1,40 @@
 import express from "express";
+import { v4 as uuidv4 } from "uuid";
 import { store } from "../store/index.js";
+import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
+import { hashPassword } from "../utils/crypto.js";
+import {
+  validateBody,
+  escapeCsvCell,
+  createUserSchema,
+  updateUserSchema,
+  createTeamSchema,
+  createLeadSchema,
+  updateLeadSchema,
+  updateLeadStatusSchema,
+  bulkImportSchema,
+  assignLeadSchema,
+  bulkAssignSchema,
+  callLogSchema,
+  noteSchema,
+  followUpSchema
+} from "../utils/validation.js";
+import {
+  dbCreateLeadWithActivity,
+  dbBulkImportLeads,
+  dbUpdateLead,
+  dbUpdateLeadStatus,
+  dbDeleteLead,
+  dbLogCall,
+  dbAddNote,
+  dbAddFollowUp,
+  dbAssignLeads,
+  dbUpsertUser,
+  dbDeleteUser,
+  dbUpsertTeam,
+  dbDeleteTeam,
+  dbMarkNotificationRead
+} from "../db/repository.js";
 import { logActivity } from "../services/activityLogger.js";
 import {
   assignLead,
@@ -9,71 +44,20 @@ import {
 } from "../services/assignmentEngine.js";
 import { broadcastEvent } from "../services/socketService.js";
 import { dialWithOrgExotel } from "../services/providerSyncService.js";
-import { v4 as uuidv4 } from "uuid";
 
 const router = express.Router();
 
-// ==========================================
-// Module 1: Authentication & Authorization (LLD)
-// ==========================================
-router.post("/login", (req, res) => {
-  const { email, password } = req.body;
-  const user = store.getUsers().find(u => u.email.toLowerCase() === (email || "").toLowerCase());
-  if (!user) {
-    return res.status(401).json({ success: false, message: "Invalid credentials" });
-  }
+// Protect every route in apiRouter with verified JWT auth
+router.use(requireAuth);
 
-  const token = `jwt_token_${uuidv4()}`;
-  const refreshToken = `jwt_refresh_${uuidv4()}`;
-
-  logActivity({
-    leadId: null,
-    leadName: "System Auth",
-    userId: user.id,
-    userName: user.name,
-    userRole: user.role,
-    actionType: "LOGIN_LOG",
-    title: `User Logged In (${user.role})`,
-    description: `${user.name} logged in from Web Client.`,
-    badgeColor: "info"
-  });
-
-  res.json({
-    success: true,
-    message: "Login successful",
-    token,
-    refreshToken,
-    user
-  });
-});
-
-router.post("/logout", (req, res) => {
-  res.json({ success: true, message: "Logged out successfully" });
-});
-
-router.post("/forgot-password", (req, res) => {
-  const { email } = req.body;
-  res.json({
-    success: true,
-    message: `Password reset OTP dispatched to ${email || "registered email"}.`
-  });
-});
-
-router.post("/refresh-token", (req, res) => {
-  res.json({
-    success: true,
-    token: `jwt_token_${uuidv4()}`
-  });
-});
-
-// ==========================================
-// Module 2: User Management (LLD)
-// ==========================================
+// ============================================================================
+// Module 2: User Management (Org-Scoped, Admin-Guarded Mutations)
+// ============================================================================
 router.get("/users", (req, res) => {
-  const users = store.getUsers();
-  const allLeads = store.getLeads();
+  const orgId = req.auth.organizationId;
+  const users = store.getUsersForOrg(orgId);
+  const allLeads = store.getLeadsForOrg(orgId);
 
-  // Enrich sales reps with dynamic real-time workload stats
   const enrichedUsers = users.map(user => {
     if (user.role === "Sales Executive") {
       const repLeads = allLeads.filter(l => l.assignedTo === user.id);
@@ -98,48 +82,70 @@ router.get("/users", (req, res) => {
 });
 
 router.get("/users/:id", (req, res) => {
-  const user = store.getUserById(req.params.id);
-  if (!user) return res.status(404).json({ success: false, message: "User not found" });
-  res.json({ success: true, data: user });
+  const orgId = req.auth.organizationId;
+  const user = store.getUserById(req.params.id, orgId);
+  if (!user) return res.status(404).json({ success: false, error: "User not found" });
+  res.json({ success: true, data: store.sanitizeUser(user) });
 });
 
-router.post("/users", (req, res) => {
-  const { name, email, phone, role, title, team } = req.body;
-  if (!name || !email) {
-    return res.status(400).json({ success: false, message: "Name and email are required" });
+router.post("/users", requireOrgAdmin, validateBody(createUserSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { name, email, password, phone, role, title, team } = req.validatedBody;
+
+  if (store.getUserByEmail(email)) {
+    return res.status(409).json({ success: false, error: "User with this email already exists" });
   }
 
-  const newUser = store.createUser({
+  const passwordHash = await hashPassword(password || "LeadIQ@2026");
+  const candidate = {
+    id: `usr_${uuidv4().slice(0, 8)}`,
+    organization_id: orgId,
+    org_id: orgId,
     name,
-    email,
-    phone: phone || "+1 (555) 000-0000",
+    email: email.toLowerCase(),
+    password_hash: passwordHash,
+    phone: phone || "",
     role: role || "Sales Executive",
     title: title || "Sales Representative",
-    team: team || "North America Team Alpha"
-  });
+    team: team || "Sales Squad",
+    status: "active",
+    capacity: 25,
+    metrics: { callsToday: 0, convertedMonth: 0, targetMonth: 15 }
+  };
 
+  await dbUpsertUser(orgId, candidate);
+  const newUser = store.createUser(candidate);
   res.status(201).json({ success: true, data: newUser });
 });
 
-router.put("/users/:id", (req, res) => {
-  const updated = store.updateUser(req.params.id, req.body);
-  if (!updated) return res.status(404).json({ success: false, message: "User not found" });
+router.put("/users/:id", requireOrgAdmin, validateBody(updateUserSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const existing = store.getUserById(req.params.id, orgId);
+  if (!existing) return res.status(404).json({ success: false, error: "User not found" });
+
+  await dbUpsertUser(orgId, { ...existing, ...req.validatedBody });
+  const updated = store.updateUser(req.params.id, req.validatedBody, orgId);
   res.json({ success: true, data: updated });
 });
 
-router.delete("/users/:id", (req, res) => {
-  const deleted = store.deleteUser(req.params.id);
-  if (!deleted) return res.status(404).json({ success: false, message: "User not found" });
+router.delete("/users/:id", requireOrgAdmin, async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const existing = store.getUserById(req.params.id, orgId);
+  if (!existing) return res.status(404).json({ success: false, error: "User not found" });
+
+  await dbDeleteUser(orgId, req.params.id);
+  const deleted = store.deleteUser(req.params.id, orgId);
   res.json({ success: true, data: deleted });
 });
 
-// ==========================================
-// Module 3: Team Management (LLD)
-// ==========================================
+// ============================================================================
+// Module 3: Team Management (Org-Scoped)
+// ============================================================================
 router.get("/teams", (req, res) => {
-  const teams = store.getTeams();
-  const users = store.getUsers();
-  const leads = store.getLeads();
+  const orgId = req.auth.organizationId;
+  const teams = store.getTeamsForOrg(orgId);
+  const users = store.getUsersForOrg(orgId);
+  const leads = store.getLeadsForOrg(orgId);
 
   const enrichedTeams = teams.map(team => {
     const leader = users.find(u => u.id === team.teamLeader);
@@ -161,42 +167,55 @@ router.get("/teams", (req, res) => {
   res.json({ success: true, data: enrichedTeams });
 });
 
-router.post("/teams", (req, res) => {
-  const { teamName, teamLeader, members, region, targetRevenue } = req.body;
-  if (!teamName) {
-    return res.status(400).json({ success: false, message: "Team name is required" });
-  }
-  const newTeam = store.createTeam({
+router.post("/teams", requireOrgAdmin, validateBody(createTeamSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { teamName, teamLeader, members, region, targetRevenue } = req.validatedBody;
+
+  const newTeamData = {
+    id: `team_${uuidv4().slice(0, 8)}`,
+    organization_id: orgId,
+    org_id: orgId,
     teamName,
-    teamLeader,
+    teamLeader: teamLeader || null,
     members: members || [],
     region: region || "General",
-    targetRevenue: Number(targetRevenue) || 200000
-  });
+    targetRevenue: Number(targetRevenue) || 200000,
+    currentRevenue: 0
+  };
 
+  await dbUpsertTeam(orgId, newTeamData);
+  const newTeam = store.createTeam(newTeamData);
   broadcastEvent("team:created", newTeam);
   res.status(201).json({ success: true, data: newTeam });
 });
 
-router.put("/teams/:id", (req, res) => {
-  const updated = store.updateTeam(req.params.id, req.body);
-  if (!updated) return res.status(404).json({ success: false, message: "Team not found" });
+router.put("/teams/:id", requireOrgAdmin, async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const existing = store.getTeamById(req.params.id, orgId);
+  if (!existing) return res.status(404).json({ success: false, error: "Team not found" });
+
+  await dbUpsertTeam(orgId, { ...existing, ...req.body });
+  const updated = store.updateTeam(req.params.id, req.body, orgId);
   broadcastEvent("team:updated", updated);
   res.json({ success: true, data: updated });
 });
 
-router.delete("/teams/:id", (req, res) => {
-  const deleted = store.deleteTeam(req.params.id);
-  if (!deleted) return res.status(404).json({ success: false, message: "Team not found" });
+router.delete("/teams/:id", requireOrgAdmin, async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const existing = store.getTeamById(req.params.id, orgId);
+  if (!existing) return res.status(404).json({ success: false, error: "Team not found" });
+
+  await dbDeleteTeam(orgId, req.params.id);
+  const deleted = store.deleteTeam(req.params.id, orgId);
   res.json({ success: true, data: deleted });
 });
 
-// ==========================================
-// Module 4: Lead Management & Export (LLD)
-// ==========================================
+// ============================================================================
+// Module 4: Lead Management & Export (Strictly Org-Scoped + Transactional)
+// ============================================================================
 router.get("/leads", (req, res) => {
   const { status, priority, source, sourceProvider, campaignId, assignedTo, search } = req.query;
-  const orgId = req.auth?.organizationId || "default_tenant";
+  const orgId = req.auth.organizationId;
   const leads = store.getLeadsForOrg(orgId, {
     status,
     priority,
@@ -209,102 +228,118 @@ router.get("/leads", (req, res) => {
   res.json({ success: true, count: leads.length, data: leads });
 });
 
-// Export Leads to CSV (Specified in LLD Section 4)
 router.get("/leads/export", (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+  const orgId = req.auth.organizationId;
   const leads = store.getLeadsForOrg(orgId);
-  const users = store.getUsers();
+  const users = store.getUsersForOrg(orgId);
 
   const headers = "ID,CustomerName,Company,Phone,Email,City,LeadSource,Priority,Status,DealValue,AssignedTo,CreatedAt\n";
   const rows = leads.map(l => {
     const rep = users.find(u => u.id === l.assignedTo);
-    const repName = rep ? rep.name.replace(/,/g, '') : "Unassigned";
-    return `"${l.id}","${l.customerName || l.name}","${l.company}","${l.phone}","${l.email}","${l.city || 'N/A'}","${l.leadSource || l.source}","${l.priority}","${l.status}","${l.value || 0}","${repName}","${l.createdAt}"`;
+    const repName = rep ? rep.name : "Unassigned";
+    return [
+      escapeCsvCell(l.id),
+      escapeCsvCell(l.customerName || l.name),
+      escapeCsvCell(l.company),
+      escapeCsvCell(l.phone),
+      escapeCsvCell(l.email),
+      escapeCsvCell(l.city || "N/A"),
+      escapeCsvCell(l.leadSource || l.source),
+      escapeCsvCell(l.priority),
+      escapeCsvCell(l.status),
+      escapeCsvCell(l.value || 0),
+      escapeCsvCell(repName),
+      escapeCsvCell(l.createdAt)
+    ].join(",");
   }).join("\n");
 
-  res.setHeader("Content-Type", "text/csv");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", 'attachment; filename="leads_export.csv"');
   res.status(200).send(headers + rows);
 });
 
 router.get("/leads/:id", (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+  const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
-    return res.status(404).json({ success: false, message: "Lead not found" });
+    return res.status(404).json({ success: false, error: "Lead not found" });
   }
 
-  const leadActivities = store.getActivities(100).filter(a => a.leadId === lead.id);
-  const assignee = lead.assignedTo ? store.getUserById(lead.assignedTo) : null;
+  const leadActivities = store.getActivitiesForOrg(orgId, 100).filter(a => a.leadId === lead.id);
+  const assignee = lead.assignedTo ? store.getUserById(lead.assignedTo, orgId) : null;
 
   res.json({
     success: true,
     data: {
       ...lead,
-      assignee,
+      assignee: store.sanitizeUser(assignee),
       timeline: leadActivities
     }
   });
 });
 
-router.post("/leads", (req, res) => {
-  const { 
-    name, 
-    customerName, 
-    company, 
-    email, 
-    phone, 
-    city, 
-    source, 
-    leadSource, 
-    sourceCampaign, 
-    priority, 
-    value, 
-    tags, 
-    autoAssign, 
-    actorUser 
-  } = req.body;
+router.post("/leads", validateBody(createLeadSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const {
+    name,
+    customerName,
+    company,
+    email,
+    phone,
+    city,
+    source,
+    leadSource,
+    sourceCampaign,
+    priority,
+    value,
+    tags,
+    autoAssign
+  } = req.validatedBody;
 
   const leadName = name || customerName;
-  if (!leadName || !phone) {
-    return res.status(400).json({ success: false, message: "Lead name and phone number are required" });
-  }
-
-  // Duplicate detection check by email or phone
-  const existing = store.getLeads().find(l => 
-    (email && l.email?.toLowerCase() === email.toLowerCase()) || 
-    (l.phone?.replace(/\D/g, '') === phone.replace(/\D/g, ''))
+  const orgLeads = store.getLeadsForOrg(orgId);
+  const existing = orgLeads.find(l =>
+    (email && l.email?.toLowerCase() === email.toLowerCase()) ||
+    (phone && l.phone?.replace(/\D/g, "") === phone.replace(/\D/g, ""))
   );
 
   if (existing) {
     return res.status(409).json({
       success: false,
-      message: `Duplicate detected! Lead '${existing.customerName || existing.name}' already exists with this phone/email.`,
+      error: `Duplicate detected! Lead '${existing.customerName || existing.name}' already exists in your workspace.`,
       existingLead: existing
     });
   }
 
   let lead = store.createLead({
+    organization_id: orgId,
+    org_id: orgId,
+    tenant_id: orgId,
     name: leadName,
     company,
-    email,
+    email: email || "",
     phone,
     city: city || "Metropolitan Area",
     source: source || leadSource || "Manual Entry",
+    source_provider: "manual",
     sourceCampaign,
-    priority,
-    value,
+    priority: priority || "Medium",
+    value: value ?? 15000,
     tags,
-    assignedBy: actorUser?.id || "usr_admin"
+    assignedBy: req.auth.userId
   });
 
-  // Log creation activity
-  logActivity({
+  if (autoAssign) {
+    lead = autoAssignLead(lead, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole });
+  }
+
+  const act = logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
-    userId: actorUser?.id || "usr_admin",
-    userName: actorUser?.name || "Admin Intake",
-    userRole: actorUser?.role || "Admin",
+    userId: req.auth.userId,
+    userName: req.auth.userName,
+    userRole: req.auth.rawRole,
     actionType: "LEAD_CREATED",
     title: `Lead Captured (${lead.source})`,
     description: `City: ${lead.city} | Contact: ${lead.phone} | Est. Value: $${(lead.value || 0).toLocaleString()}`,
@@ -312,44 +347,46 @@ router.post("/leads", (req, res) => {
     metadata: { source: lead.source, priority: lead.priority }
   });
 
-  if (autoAssign) {
-    lead = autoAssignLead(lead, actorUser);
+  try {
+    await dbCreateLeadWithActivity(orgId, lead, act);
+  } catch (err) {
+    store.deleteLead(lead.id);
+    throw err;
   }
 
   broadcastEvent("lead:created", lead);
   res.status(201).json({ success: true, data: lead });
 });
 
-router.put("/leads/:id", (req, res) => {
-  const updated = store.updateLead(req.params.id, req.body);
-  if (!updated) return res.status(404).json({ success: false, message: "Lead not found" });
+router.put("/leads/:id", validateBody(updateLeadSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const existing = store.getLeadById(req.params.id);
+  if (!existing || (existing.organization_id || existing.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
+
+  const candidate = { ...existing, ...req.validatedBody, updatedAt: new Date().toISOString() };
+  await dbUpdateLead(orgId, candidate);
+  const updated = store.updateLead(req.params.id, req.validatedBody);
   broadcastEvent("lead:updated", updated);
   res.json({ success: true, data: updated });
 });
 
-// Import bulk leads alias
-router.post("/leads/import", (req, res) => {
-  // Same logic as /leads/bulk
-  return handleBulkImport(req, res);
-});
+router.post("/leads/import", validateBody(bulkImportSchema), (req, res) => handleBulkImport(req, res));
+router.post("/leads/bulk", validateBody(bulkImportSchema), (req, res) => handleBulkImport(req, res));
 
-router.post("/leads/bulk", (req, res) => {
-  return handleBulkImport(req, res);
-});
-
-function handleBulkImport(req, res) {
-  const { leads: rawLeads, autoAssignToTeam, actorUser } = req.body;
-  if (!Array.isArray(rawLeads) || rawLeads.length === 0) {
-    return res.status(400).json({ success: false, message: "Leads array is required" });
-  }
+async function handleBulkImport(req, res) {
+  const orgId = req.auth.organizationId;
+  const { leads: rawLeads, autoAssignToTeam } = req.validatedBody;
+  const orgLeads = store.getLeadsForOrg(orgId);
 
   const createdList = [];
   let skippedDuplicates = 0;
 
   for (const item of rawLeads) {
-    const isDup = store.getLeads().some(l => 
-      (item.email && l.email?.toLowerCase() === item.email.toLowerCase()) || 
-      (item.phone && l.phone?.replace(/\D/g, '') === item.phone.replace(/\D/g, ''))
+    const isDup = orgLeads.concat(createdList).some(l =>
+      (item.email && l.email?.toLowerCase() === item.email.toLowerCase()) ||
+      (item.phone && l.phone?.replace(/\D/g, "") && l.phone?.replace(/\D/g, "") === item.phone.replace(/\D/g, ""))
     );
 
     if (isDup) {
@@ -358,37 +395,52 @@ function handleBulkImport(req, res) {
     }
 
     let newLead = store.createLead({
+      organization_id: orgId,
+      org_id: orgId,
+      tenant_id: orgId,
       name: item.name || item.customerName || "Unnamed Inbound",
       company: item.company || "Independent",
       email: item.email || "",
-      phone: item.phone || "+1 (555) 000-0000",
-      city: item.city || "New York",
-      source: item.source || item.leadSource || "Excel Upload",
+      phone: item.phone || "",
+      city: item.city || "Direct",
+      source: item.source || "Excel Upload",
+      source_provider: "csv",
       sourceCampaign: item.sourceCampaign || "Bulk_CSV_Batch",
       priority: item.priority || "Medium",
       value: item.value || 7500,
-      tags: item.tags || ["CSV Import"],
-      assignedBy: actorUser?.id || "usr_admin"
+      tags: ["CSV Import"],
+      assignedBy: req.auth.userId
     });
 
     if (autoAssignToTeam) {
-      newLead = autoAssignLead(newLead, actorUser);
+      newLead = autoAssignLead(newLead, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole });
     }
-
     createdList.push(newLead);
   }
 
-  logActivity({
-    leadId: createdList[0]?.id || "bulk",
-    leadName: `Batch Import (${createdList.length} Leads)`,
-    userId: actorUser?.id || "usr_admin",
-    userName: actorUser?.name || "Data Import Admin",
-    userRole: actorUser?.role || "Admin",
-    actionType: "DOCUMENT_UPLOADED",
-    title: `Bulk Lead Ingestion: ${createdList.length} imported`,
-    description: `Processed batch upload. ${skippedDuplicates} duplicate records filtered out.`,
-    badgeColor: "primary"
-  });
+  const bulkAct = createdList[0]
+    ? logActivity({
+        organizationId: orgId,
+        leadId: createdList[0].id,
+        leadName: `Batch Import (${createdList.length} Leads)`,
+        userId: req.auth.userId,
+        userName: req.auth.userName,
+        userRole: req.auth.rawRole,
+        actionType: "DOCUMENT_UPLOADED",
+        title: `Bulk Lead Ingestion: ${createdList.length} imported`,
+        description: `Processed batch upload. ${skippedDuplicates} duplicate records filtered out.`,
+        badgeColor: "primary"
+      })
+    : null;
+
+  try {
+    if (createdList.length > 0) {
+      await dbBulkImportLeads(orgId, createdList, bulkAct);
+    }
+  } catch (err) {
+    for (const l of createdList) store.deleteLead(l.id);
+    throw err;
+  }
 
   broadcastEvent("leads:bulk_imported", { count: createdList.length });
   res.json({
@@ -399,11 +451,13 @@ function handleBulkImport(req, res) {
   });
 }
 
-// Status update (With Proposal Sent support)
-router.patch("/leads/:id/status", (req, res) => {
-  const { status, actorUser } = req.body;
+router.patch("/leads/:id/status", validateBody(updateLeadStatusSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { status } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
-  if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
 
   const oldStatus = lead.status;
   lead.status = status;
@@ -413,24 +467,25 @@ router.patch("/leads/:id/status", (req, res) => {
   let title = `Status changed to ${status}`;
   if (status === "Closed Won") {
     badgeColor = "success";
-    title = `Deal Won! 🎉 ($${(lead.value || 0).toLocaleString()})`;
+    title = `Deal Won! ($${(lead.value || 0).toLocaleString()})`;
   } else if (status === "Closed Lost") {
     badgeColor = "danger";
-    title = `Deal Marked Lost ⚠️`;
+    title = "Deal Marked Lost";
   } else if (status === "Proposal Sent") {
     badgeColor = "info";
-    title = `Proposal Dispatched 📄`;
+    title = "Proposal Dispatched";
   } else if (status === "Meeting Fixed") {
     badgeColor = "info";
-    title = `Client Demo/Meeting Booked 📅`;
+    title = "Client Demo/Meeting Booked";
   }
 
-  logActivity({
+  const act = logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
-    userId: actorUser?.id || "usr_rep_1",
-    userName: actorUser?.name || "Sales Executive",
-    userRole: actorUser?.role || "Sales Executive",
+    userId: req.auth.userId,
+    userName: req.auth.userName,
+    userRole: req.auth.rawRole,
     actionType: "STATUS_CHANGED",
     title,
     description: `Status updated from '${oldStatus}' to '${status}'.`,
@@ -438,140 +493,160 @@ router.patch("/leads/:id/status", (req, res) => {
     metadata: { oldStatus, newStatus: status, dealValue: lead.value }
   });
 
+  try {
+    await dbUpdateLeadStatus(orgId, lead, act);
+  } catch (err) {
+    lead.status = oldStatus;
+    throw err;
+  }
+
+  store.save();
   broadcastEvent("lead:updated", lead);
   res.json({ success: true, data: lead });
 });
 
-router.delete("/leads/:id", (req, res) => {
-  const { actorUser } = req.body;
+router.delete("/leads/:id", async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const lead = store.getLeadById(req.params.id);
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
+
+  await dbDeleteLead(orgId, req.params.id);
   const deleted = store.deleteLead(req.params.id);
-  if (!deleted) return res.status(404).json({ success: false, message: "Lead not found" });
-
-  logActivity({
-    leadId: deleted.id,
-    leadName: `${deleted.name} (${deleted.company})`,
-    userId: actorUser?.id || "usr_admin",
-    userName: actorUser?.name || "Admin",
-    userRole: actorUser?.role || "Admin",
-    actionType: "DOCUMENT_UPLOADED",
-    title: `Lead Deleted`,
-    description: `Lead '${deleted.name}' was removed from the database.`,
-    badgeColor: "danger"
-  });
-
   broadcastEvent("lead:deleted", { id: req.params.id });
   res.json({ success: true, data: deleted });
 });
 
-// ==========================================
-// Module 5: Assignment Engine & Aliases (LLD)
-// ==========================================
-router.post("/leads/:id/assign", (req, res) => {
-  const { userId, actorUser } = req.body;
+// ============================================================================
+// Module 5: Assignment Engine & Aliases (Org-Scoped + Transactional)
+// ============================================================================
+router.post("/leads/:id/assign", validateBody(assignLeadSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { userId } = req.validatedBody;
   try {
-    const updatedLead = assignLead(req.params.id, userId, actorUser);
+    const updatedLead = assignLead(req.params.id, userId, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole }, orgId);
+    const latestAct = store.getActivitiesForOrg(orgId, 1)[0] || null;
+    await dbAssignLeads(orgId, [updatedLead], latestAct ? [latestAct] : []);
     res.json({ success: true, data: updatedLead });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    const code = err.message.includes("Permission Denied") ? 403 : (err.message.includes("not found") ? 404 : 400);
+    res.status(code).json({ success: false, error: err.message });
   }
 });
 
-// LLD explicit endpoint: POST /assignLead
-router.post("/assignLead", (req, res) => {
-  const { leadId, userId, actorUser } = req.body;
+router.post("/assignLead", validateBody(assignLeadSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { leadId, userId } = req.validatedBody;
+  if (!leadId) return res.status(400).json({ success: false, error: "leadId is required" });
   try {
-    const updatedLead = assignLead(leadId, userId, actorUser);
+    const updatedLead = assignLead(leadId, userId, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole }, orgId);
+    const latestAct = store.getActivitiesForOrg(orgId, 1)[0] || null;
+    await dbAssignLeads(orgId, [updatedLead], latestAct ? [latestAct] : []);
     res.json({ success: true, data: updatedLead });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    const code = err.message.includes("not found") ? 404 : 400;
+    res.status(code).json({ success: false, error: err.message });
   }
 });
 
-// LLD explicit endpoint: POST /reassignLead
-router.post("/reassignLead", (req, res) => {
-  const { leadId, userId, actorUser } = req.body;
+router.post("/reassignLead", validateBody(assignLeadSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { leadId, userId } = req.validatedBody;
+  if (!leadId) return res.status(400).json({ success: false, error: "leadId is required" });
   try {
-    const updatedLead = assignLead(leadId, userId, actorUser);
+    const updatedLead = assignLead(leadId, userId, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole }, orgId);
+    const latestAct = store.getActivitiesForOrg(orgId, 1)[0] || null;
+    await dbAssignLeads(orgId, [updatedLead], latestAct ? [latestAct] : []);
     res.json({ success: true, data: updatedLead });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    const code = err.message.includes("not found") ? 404 : 400;
+    res.status(code).json({ success: false, error: err.message });
   }
 });
 
-// LLD explicit endpoint: POST /bulkAssign
-router.post("/bulkAssign", (req, res) => {
-  const { leadIds, targetUserId, actorUser } = req.body;
-  if (!Array.isArray(leadIds) || !targetUserId) {
-    return res.status(400).json({ success: false, message: "leadIds array and targetUserId required" });
-  }
+router.post("/bulkAssign", validateBody(bulkAssignSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { leadIds, targetUserId } = req.validatedBody;
   try {
-    const updated = bulkAssignLeads(leadIds, targetUserId, actorUser);
+    const updated = bulkAssignLeads(leadIds, targetUserId, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole, organizationId: orgId }, orgId);
+    await dbAssignLeads(orgId, updated);
     res.json({ success: true, count: updated.length, data: updated });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-router.post("/assignment/bulk", (req, res) => {
-  const { leadIds, targetUserId, actorUser } = req.body;
-  if (!Array.isArray(leadIds) || !targetUserId) {
-    return res.status(400).json({ success: false, message: "leadIds array and targetUserId required" });
-  }
+router.post("/assignment/bulk", validateBody(bulkAssignSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { leadIds, targetUserId } = req.validatedBody;
   try {
-    const updated = bulkAssignLeads(leadIds, targetUserId, actorUser);
+    const updated = bulkAssignLeads(leadIds, targetUserId, { id: req.auth.userId, name: req.auth.userName, role: req.auth.rawRole, organizationId: orgId }, orgId);
+    await dbAssignLeads(orgId, updated);
     res.json({ success: true, count: updated.length, data: updated });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-router.post("/assignment/round-robin", (req, res) => {
+router.post("/assignment/round-robin", async (req, res) => {
+  const orgId = req.auth.organizationId;
   try {
-    const result = executeRoundRobin();
-    res.json({ success: true, ...result });
+    const result = executeRoundRobin(orgId);
+    if (result.updatedLeads?.length) {
+      await dbAssignLeads(orgId, result.updatedLeads);
+    }
+    res.json({ success: true, assignedCount: result.assignedCount, details: result.details });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
 router.get("/assignment/rules", (req, res) => {
-  const rules = store.getAssignmentRules();
+  const orgId = req.auth.organizationId;
+  const rules = store.getAssignmentRules().filter(r => !r.organization_id || r.organization_id === orgId);
   res.json({ success: true, data: rules });
 });
 
-router.post("/assignment/rules", (req, res) => {
-  const { rules } = req.body;
+router.post("/assignment/rules", requireOrgAdmin, (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { rules } = req.body || {};
   if (!Array.isArray(rules)) {
-    return res.status(400).json({ success: false, message: "rules array required" });
+    return res.status(400).json({ success: false, error: "rules array required" });
   }
-  const saved = store.saveAssignmentRules(rules);
+  const scopedRules = rules.map(r => ({ ...r, organization_id: orgId, org_id: orgId }));
+  const saved = store.saveAssignmentRules(scopedRules);
   broadcastEvent("assignment_rules:updated", saved);
   res.json({ success: true, data: saved });
 });
 
-// ==========================================
-// Module 6: Activity Tracking & Logs (LLD)
-// ==========================================
+// ============================================================================
+// Module 6: Activity Tracking, Dialing & Call Logs (Org-Scoped + Transactional)
+// ============================================================================
 router.get("/activities", (req, res) => {
-  const limit = parseInt(req.query.limit) || 100;
-  const list = store.getActivities(limit);
+  const orgId = req.auth.organizationId;
+  const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+  const list = store.getActivitiesForOrg(orgId, limit);
   res.json({ success: true, count: list.length, data: list });
 });
 
-// LLD explicit endpoint: GET /activities/:leadId
 router.get("/activities/:leadId", (req, res) => {
-  const list = store.getActivities(100).filter(a => a.leadId === req.params.leadId);
+  const orgId = req.auth.organizationId;
+  const lead = store.getLeadById(req.params.leadId);
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
+  const list = store.getActivitiesForOrg(orgId, 100).filter(a => a.leadId === req.params.leadId);
   res.json({ success: true, count: list.length, data: list });
 });
 
-// Click-to-Dial via Per-Organization Exotel Integration (falls back cleanly if not connected)
 router.post("/leads/:id/dial", async (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+  const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
-    return res.status(404).json({ success: false, message: "Lead not found" });
+    return res.status(404).json({ success: false, error: "Lead not found" });
   }
-  const agent = req.body?.agentPhone || store.getUserById(req.auth?.userId)?.phone || "";
+  const agent = req.body?.agentPhone || store.getUserById(req.auth.userId, orgId)?.phone || "";
   try {
     const result = await dialWithOrgExotel(orgId, { from: agent, to: lead.phone });
     return res.json({ success: true, ...result });
@@ -580,11 +655,13 @@ router.post("/leads/:id/dial", async (req, res) => {
   }
 });
 
-// Call Management (Click-to-Call, Duration, Outcome)
-router.post("/leads/:id/call", (req, res) => {
-  const { duration, outcome, notes, recordingUrl, actorUser } = req.body;
+router.post("/leads/:id/call", validateBody(callLogSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { duration, outcome, notes, recordingUrl } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
-  if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
 
   lead.callsCount = (lead.callsCount || 0) + 1;
   lead.lastContactedAt = new Date().toISOString();
@@ -593,24 +670,26 @@ router.post("/leads/:id/call", (req, res) => {
   }
   lead.updatedAt = new Date().toISOString();
 
+  let newNote = null;
   if (notes) {
-    lead.notes.unshift({
+    newNote = {
       id: `note_${uuidv4().slice(0, 8)}`,
-      authorId: actorUser?.id || "unknown",
-      authorName: actorUser?.name || "Representative",
+      authorId: req.auth.userId,
+      authorName: req.auth.userName,
       text: `[Call Log - ${outcome}] ${notes}`,
       timestamp: new Date().toISOString()
-    });
+    };
+    lead.notes.unshift(newNote);
   }
 
-  const durationFormatted = `${Math.floor((duration || 0) / 60)}m ${(duration || 0) % 60}s`;
-
-  logActivity({
+  const durationFormatted = `${Math.floor(duration / 60)}m ${duration % 60}s`;
+  const act = logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
-    userId: actorUser?.id || "usr_rep_1",
-    userName: actorUser?.name || "Sales Rep",
-    userRole: actorUser?.role || "Sales Executive",
+    userId: req.auth.userId,
+    userName: req.auth.userName,
+    userRole: req.auth.rawRole,
     actionType: "CALL_MADE",
     title: `Call: ${outcome} (${durationFormatted})`,
     description: notes ? `Notes: "${notes}"` : `Completed voice call to ${lead.phone}.`,
@@ -618,21 +697,26 @@ router.post("/leads/:id/call", (req, res) => {
     metadata: { duration, outcome, recordingUrl, phone: lead.phone }
   });
 
+  await dbLogCall(orgId, lead, newNote, act);
+  store.save();
+
   broadcastEvent("lead:updated", lead);
   broadcastEvent("call:logged", { leadId: lead.id, outcome, duration });
-
   res.json({ success: true, data: lead, callDetails: { duration, outcome, notes } });
 });
 
-router.post("/leads/:id/note", (req, res) => {
-  const { text, actorUser } = req.body;
+router.post("/leads/:id/note", validateBody(noteSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { text } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
-  if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
 
   const newNote = {
     id: `note_${uuidv4().slice(0, 8)}`,
-    authorId: actorUser?.id || "unknown",
-    authorName: actorUser?.name || "Sales Rep",
+    authorId: req.auth.userId,
+    authorName: req.auth.userName,
     text,
     timestamp: new Date().toISOString()
   };
@@ -640,93 +724,108 @@ router.post("/leads/:id/note", (req, res) => {
   lead.notes.unshift(newNote);
   lead.updatedAt = new Date().toISOString();
 
-  logActivity({
+  const act = logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
-    userId: actorUser?.id || "usr_rep_1",
-    userName: actorUser?.name || "Sales Rep",
-    userRole: actorUser?.role || "Sales Executive",
+    userId: req.auth.userId,
+    userName: req.auth.userName,
+    userRole: req.auth.rawRole,
     actionType: "NOTE_ADDED",
-    title: `Note Added by ${actorUser?.name || 'Representative'}`,
+    title: `Note Added by ${req.auth.userName}`,
     description: text,
     badgeColor: "info"
   });
+
+  await dbAddNote(orgId, lead, newNote, act);
+  store.save();
 
   broadcastEvent("lead:updated", lead);
   res.json({ success: true, data: newNote, lead });
 });
 
-router.post("/leads/:id/follow-up", (req, res) => {
-  const { scheduledDate, scheduledTime, type, notes, actorUser } = req.body;
+router.post("/leads/:id/follow-up", validateBody(followUpSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const { scheduledDate, scheduledTime, type, notes } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
-  if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
 
   const followUp = store.addFollowUp({
+    organization_id: orgId,
+    org_id: orgId,
     leadId: lead.id,
     leadName: lead.name,
     company: lead.company,
-    userId: actorUser?.id || lead.assignedTo || "usr_rep_1",
-    userName: actorUser?.name || "Assigned Executive",
+    userId: req.auth.userId,
+    userName: req.auth.userName,
     scheduledDate,
     scheduledTime,
     type: type || "Callback",
     notes: notes || "Follow-up discussion"
   });
 
-  logActivity({
+  const act = logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
-    userId: actorUser?.id || "usr_rep_1",
-    userName: actorUser?.name || "Sales Rep",
-    userRole: actorUser?.role || "Sales Executive",
+    userId: req.auth.userId,
+    userName: req.auth.userName,
+    userRole: req.auth.rawRole,
     actionType: "FOLLOWUP_SCHEDULED",
-    title: `Follow-up Scheduled: ${type}`,
-    description: `Set for ${scheduledDate} at ${scheduledTime}. Memo: "${notes}"`,
+    title: `Follow-up Scheduled: ${type || "Callback"}`,
+    description: `Set for ${scheduledDate} at ${scheduledTime}. Memo: "${notes || ""}"`,
     badgeColor: "primary"
   });
 
+  await dbAddFollowUp(orgId, followUp, act);
   broadcastEvent("followup:created", followUp);
   res.json({ success: true, data: followUp });
 });
 
 router.get("/follow-ups", (req, res) => {
-  const { userId } = req.query;
-  const list = store.getFollowUps(userId);
+  const orgId = req.auth.organizationId;
+  const requestedUser = req.query.userId || null;
+  const effectiveUser = req.auth.isAdmin ? requestedUser : req.auth.userId;
+  const list = store.getFollowUpsForOrg(orgId, effectiveUser);
   res.json({ success: true, count: list.length, data: list });
 });
 
-// ==========================================
-// Module 8: Notification System (LLD)
-// ==========================================
+// ============================================================================
+// Module 8: Notification System (Org-Scoped)
+// ============================================================================
 router.get("/notifications", (req, res) => {
-  const { userId } = req.query;
-  const list = store.getNotifications(userId);
+  const orgId = req.auth.organizationId;
+  const list = store.getNotificationsForOrg(orgId, req.query.userId || null);
   res.json({ success: true, count: list.length, data: list });
 });
 
-router.patch("/notifications/:id/read", (req, res) => {
-  const notif = store.markNotificationRead(req.params.id);
+router.patch("/notifications/:id/read", async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const notif = store.markNotificationRead(req.params.id, orgId);
+  if (!notif) return res.status(404).json({ success: false, error: "Notification not found" });
+  await dbMarkNotificationRead(orgId, req.params.id);
   res.json({ success: true, data: notif });
 });
 
-router.post("/notifications/read-all", (req, res) => {
-  const { userId } = req.body;
-  store.markAllNotificationsRead(userId);
+router.post("/notifications/read-all", async (req, res) => {
+  const orgId = req.auth.organizationId;
+  store.markAllNotificationsRead(req.body?.userId || null, orgId);
+  await dbMarkNotificationRead(orgId, null);
   res.json({ success: true, message: "All notifications marked as read" });
 });
 
-// ==========================================
-// Module 9: Reports & Analytics (LLD)
-// ==========================================
+// ============================================================================
+// Module 9: Reports & Analytics (Strictly Org-Scoped)
+// ============================================================================
 router.get("/reports/daily", (req, res) => {
-  const leads = store.getLeads();
-  const activities = store.getActivities(200);
+  const orgId = req.auth.organizationId;
+  const leads = store.getLeadsForOrg(orgId);
+  const activities = store.getActivitiesForOrg(orgId, 200);
 
   const callsToday = activities.filter(a => a.actionType === "CALL_MADE").length;
-  const leadsCapturedToday = leads.filter(l => {
-    const diff = Date.now() - new Date(l.createdAt).getTime();
-    return diff < 86400000;
-  }).length;
+  const leadsCapturedToday = leads.filter(l => (Date.now() - new Date(l.createdAt).getTime()) < 86400000).length;
   const dealsClosedToday = leads.filter(l => l.status === "Closed Won").length;
 
   res.json({
@@ -742,7 +841,8 @@ router.get("/reports/daily", (req, res) => {
 });
 
 router.get("/reports/weekly", (req, res) => {
-  const leads = store.getLeads();
+  const orgId = req.auth.organizationId;
+  const leads = store.getLeadsForOrg(orgId);
   const won = leads.filter(l => l.status === "Closed Won");
   const wonRevenue = won.reduce((acc, curr) => acc + (curr.value || 0), 0);
   const conversionRate = leads.length > 0 ? ((won.length / leads.length) * 100).toFixed(1) : 0;
@@ -761,13 +861,15 @@ router.get("/reports/weekly", (req, res) => {
 });
 
 router.get("/reports/monthly", (req, res) => {
-  const leads = store.getLeads();
+  const orgId = req.auth.organizationId;
+  const leads = store.getLeadsForOrg(orgId);
   const totalPipeline = leads.reduce((acc, curr) => acc + (curr.value || 0), 0);
   const wonRevenue = leads.filter(l => l.status === "Closed Won").reduce((acc, curr) => acc + (curr.value || 0), 0);
 
   const sourceBreakdown = {};
   leads.forEach(l => {
-    sourceBreakdown[l.source || l.leadSource] = (sourceBreakdown[l.source || l.leadSource] || 0) + 1;
+    const src = l.source || l.leadSource || "Website";
+    sourceBreakdown[src] = (sourceBreakdown[src] || 0) + 1;
   });
 
   res.json({
@@ -784,9 +886,10 @@ router.get("/reports/monthly", (req, res) => {
 });
 
 router.get("/reports/employee", (req, res) => {
-  const users = store.getUsers().filter(u => u.role === "Sales Executive");
-  const allLeads = store.getLeads();
-  const activities = store.getActivities(500);
+  const orgId = req.auth.organizationId;
+  const users = store.getUsersForOrg(orgId).filter(u => u.role === "Sales Executive");
+  const allLeads = store.getLeadsForOrg(orgId);
+  const activities = store.getActivitiesForOrg(orgId, 500);
 
   const report = users.map(user => {
     const repLeads = allLeads.filter(l => l.assignedTo === user.id);
@@ -810,17 +913,13 @@ router.get("/reports/employee", (req, res) => {
   res.json({ success: true, data: report });
 });
 
-// ==========================================
-// Dashboard Modules (LLD Section 4 Explicit Endpoints)
-// ==========================================
-router.get("/dashboard/admin", (req, res) => {
-  return handleAdminAnalytics(req, res);
-});
+router.get("/dashboard/admin", (req, res) => handleAdminAnalytics(req, res));
 
 router.get("/dashboard/teamleader", (req, res) => {
-  const teams = store.getTeams();
-  const leads = store.getLeads();
-  const users = store.getUsers();
+  const orgId = req.auth.organizationId;
+  const teams = store.getTeamsForOrg(orgId);
+  const leads = store.getLeadsForOrg(orgId);
+  const users = store.getUsersForOrg(orgId);
 
   res.json({
     success: true,
@@ -834,15 +933,15 @@ router.get("/dashboard/teamleader", (req, res) => {
 });
 
 router.get("/dashboard/executive", (req, res) => {
-  const { userId } = req.query;
-  const user = store.getUserById(userId) || store.getSalesExecutives()[0];
-  const leads = store.getLeads({ assignedTo: user?.id });
-  const followUps = store.getFollowUps(user?.id);
+  const orgId = req.auth.organizationId;
+  const user = store.getUserById(req.auth.userId, orgId) || store.getSalesExecutives(orgId)[0];
+  const leads = store.getLeadsForOrg(orgId, { assignedTo: user?.id });
+  const followUps = store.getFollowUpsForOrg(orgId, user?.id);
 
   res.json({
     success: true,
     data: {
-      user,
+      user: store.sanitizeUser(user),
       assignedLeadsCount: leads.length,
       pendingFollowUps: followUps.filter(f => f.status === "Pending").length,
       wonRevenue: leads.filter(l => l.status === "Closed Won").reduce((acc, curr) => acc + (curr.value || 0), 0),
@@ -851,14 +950,13 @@ router.get("/dashboard/executive", (req, res) => {
   });
 });
 
-router.get("/analytics/dashboard", (req, res) => {
-  return handleAdminAnalytics(req, res);
-});
+router.get("/analytics/dashboard", (req, res) => handleAdminAnalytics(req, res));
 
 function handleAdminAnalytics(req, res) {
-  const allLeads = store.getLeads();
-  const allActivities = store.getActivities(100);
-  const users = store.getUsers();
+  const orgId = req.auth.organizationId;
+  const allLeads = store.getLeadsForOrg(orgId);
+  const allActivities = store.getActivitiesForOrg(orgId, 100);
+  const users = store.getUsersForOrg(orgId);
 
   const totalLeads = allLeads.length;
   const newLeads = allLeads.filter(l => l.status === "New").length;
@@ -875,7 +973,7 @@ function handleAdminAnalytics(req, res) {
 
   const sourceBreakdown = {};
   allLeads.forEach(l => {
-    const src = l.source || l.leadSource;
+    const src = l.source || l.leadSource || "Website";
     sourceBreakdown[src] = (sourceBreakdown[src] || 0) + 1;
   });
 
@@ -926,8 +1024,9 @@ function handleAdminAnalytics(req, res) {
   });
 }
 
-// Inbound webhook simulation
-router.post("/webhook/lead", (req, res) => {
+// Inbound webhook simulator (scoped to authenticated org)
+router.post("/webhook/lead", validateBody(createLeadSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
   const {
     source = "Website",
     leadSource,
@@ -935,46 +1034,48 @@ router.post("/webhook/lead", (req, res) => {
     customerName,
     email,
     phone,
-    city = "San Francisco",
+    city = "Mumbai",
     company = "Inbound Prospect",
     sourceCampaign = "Webhook_Live_Intake",
     autoAssign = true
-  } = req.body;
+  } = req.validatedBody;
 
   const resolvedName = name || customerName;
-  if (!resolvedName || !phone) {
-    return res.status(400).json({ success: false, message: "Webhook requires at least name and phone" });
-  }
-
   let lead = store.createLead({
+    organization_id: orgId,
+    org_id: orgId,
+    tenant_id: orgId,
     name: resolvedName,
     company,
-    email,
+    email: email || "",
     phone,
     city,
     source: source || leadSource,
+    source_provider: "website",
     sourceCampaign,
     priority: "High",
-    value: Math.floor(Math.random() * 30000) + 10000,
+    value: 15000,
     tags: ["Inbound Webhook", source || leadSource]
-  });
-
-  logActivity({
-    leadId: lead.id,
-    leadName: `${lead.name} (${lead.company})`,
-    userId: "sys_webhook",
-    userName: `${lead.source} Ingestor`,
-    userRole: "Automated Webhook",
-    actionType: "LEAD_CREATED",
-    title: `⚡ Live Inbound Lead via ${lead.source}`,
-    description: `City: ${city} | Campaign: ${sourceCampaign} | Contact: ${phone}`,
-    badgeColor: "accent"
   });
 
   if (autoAssign) {
     lead = autoAssignLead(lead);
   }
 
+  const act = logActivity({
+    organizationId: orgId,
+    leadId: lead.id,
+    leadName: `${lead.name} (${lead.company})`,
+    userId: req.auth.userId,
+    userName: `${lead.source} Ingestor`,
+    userRole: "Automated Webhook",
+    actionType: "LEAD_CREATED",
+    title: `Live Inbound Lead via ${lead.source}`,
+    description: `City: ${city} | Campaign: ${sourceCampaign} | Contact: ${phone}`,
+    badgeColor: "accent"
+  });
+
+  await dbCreateLeadWithActivity(orgId, lead, act);
   broadcastEvent("lead:created", lead);
   res.status(201).json({
     success: true,
@@ -983,8 +1084,8 @@ router.post("/webhook/lead", (req, res) => {
   });
 });
 
-// Reset demo store
-router.post("/reset", (req, res) => {
+// Admin-only org demo reset
+router.post("/reset", requireOrgAdmin, (_req, res) => {
   store.reset();
   broadcastEvent("store:reset", {});
   res.json({ success: true, message: "Database reset to initial demo seeds" });

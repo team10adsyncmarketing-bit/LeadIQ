@@ -505,47 +505,75 @@ class PersistentDataStore {
   }
 
   // --- Users ---
+  sanitizeUser(u) {
+    if (!u) return null;
+    const { password_hash: _ph, ...safe } = u;
+    return safe;
+  }
+
   getUsers() {
-    return this.users;
+    return this.users.map(u => this.sanitizeUser(u));
   }
 
-  getUserById(id) {
-    return this.users.find(u => u.id === id);
+  getUsersForOrg(orgId = "default_tenant") {
+    return this.users
+      .filter(u => (u.organization_id || u.org_id || "default_tenant") === orgId)
+      .map(u => this.sanitizeUser(u));
   }
 
-  getSalesExecutives() {
-    return this.users.filter(u => u.role === "Sales Executive" && u.status === "active");
+  getUserById(id, orgId = null) {
+    return this.users.find(
+      u => u.id === id && (!orgId || (u.organization_id || u.org_id || "default_tenant") === orgId)
+    );
+  }
+
+  getUserByEmail(email) {
+    if (!email) return null;
+    return this.users.find(u => u.email?.toLowerCase() === email.toLowerCase().trim()) || null;
+  }
+
+  getSalesExecutives(orgId = null) {
+    return this.users.filter(
+      u => u.role === "Sales Executive" && u.status === "active" &&
+        (!orgId || (u.organization_id || u.org_id || "default_tenant") === orgId)
+    );
   }
 
   createUser(userData) {
+    const orgId = userData.organization_id || userData.org_id || "default_tenant";
     const newUser = {
-      id: `usr_${uuidv4().slice(0, 8)}`,
+      id: userData.id || `usr_${uuidv4().slice(0, 8)}`,
+      organization_id: orgId,
+      org_id: orgId,
       status: "active",
       avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80",
       capacity: 25,
+      metrics: { callsToday: 0, convertedMonth: 0, targetMonth: 15 },
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       ...userData
     };
     this.users.push(newUser);
     this.save();
-    return newUser;
+    return this.sanitizeUser(newUser);
   }
 
-  updateUser(id, updates) {
-    const user = this.getUserById(id);
+  updateUser(id, updates, orgId = null) {
+    const user = this.getUserById(id, orgId);
     if (!user) return null;
     Object.assign(user, updates, { updatedAt: new Date().toISOString() });
     this.save();
-    return user;
+    return this.sanitizeUser(user);
   }
 
-  deleteUser(id) {
-    const idx = this.users.findIndex(u => u.id === id);
+  deleteUser(id, orgId = null) {
+    const idx = this.users.findIndex(
+      u => u.id === id && (!orgId || (u.organization_id || u.org_id || "default_tenant") === orgId)
+    );
     if (idx !== -1) {
       const deleted = this.users.splice(idx, 1)[0];
       this.save();
-      return deleted;
+      return this.sanitizeUser(deleted);
     }
     return null;
   }
@@ -555,13 +583,22 @@ class PersistentDataStore {
     return this.teams;
   }
 
-  getTeamById(id) {
-    return this.teams.find(t => t.id === id);
+  getTeamsForOrg(orgId = "default_tenant") {
+    return this.teams.filter(t => (t.organization_id || t.org_id || "default_tenant") === orgId);
+  }
+
+  getTeamById(id, orgId = null) {
+    return this.teams.find(
+      t => t.id === id && (!orgId || (t.organization_id || t.org_id || "default_tenant") === orgId)
+    );
   }
 
   createTeam(teamData) {
+    const orgId = teamData.organization_id || teamData.org_id || "default_tenant";
     const newTeam = {
       id: `team_${uuidv4().slice(0, 8)}`,
+      organization_id: orgId,
+      org_id: orgId,
       members: [],
       targetRevenue: 200000,
       currentRevenue: 0,
@@ -573,16 +610,18 @@ class PersistentDataStore {
     return newTeam;
   }
 
-  updateTeam(id, updates) {
-    const team = this.getTeamById(id);
+  updateTeam(id, updates, orgId = null) {
+    const team = this.getTeamById(id, orgId);
     if (!team) return null;
     Object.assign(team, updates, { updatedAt: new Date().toISOString() });
     this.save();
     return team;
   }
 
-  deleteTeam(id) {
-    const idx = this.teams.findIndex(t => t.id === id);
+  deleteTeam(id, orgId = null) {
+    const idx = this.teams.findIndex(
+      t => t.id === id && (!orgId || (t.organization_id || t.org_id || "default_tenant") === orgId)
+    );
     if (idx !== -1) {
       const deleted = this.teams.splice(idx, 1)[0];
       this.save();
@@ -894,12 +933,22 @@ class PersistentDataStore {
       .slice(0, limit);
   }
 
+  getActivitiesForOrg(orgId = "default_tenant", limit = 100) {
+    return [...this.activities]
+      .filter(a => (a.organization_id || a.org_id || "default_tenant") === orgId)
+      .sort((a, b) => new Date(b.timestamp || b.timeStamp) - new Date(a.timestamp || a.timeStamp))
+      .slice(0, limit);
+  }
+
   addActivity(activityData) {
     const id = `act_${uuidv4().slice(0, 8)}`;
     const timestamp = new Date().toISOString();
+    const orgId = activityData.organization_id || activityData.org_id || "default_tenant";
     const newActivity = {
       id,
       _id: id,
+      organization_id: orgId,
+      org_id: orgId,
       timestamp,
       timeStamp: timestamp,
       badgeColor: activityData.badgeColor || "primary",
@@ -919,11 +968,22 @@ class PersistentDataStore {
     return list.sort((a, b) => new Date(a.scheduledDate || a.nextDate) - new Date(b.scheduledDate || b.nextDate));
   }
 
+  getFollowUpsForOrg(orgId = "default_tenant", userId = null) {
+    let list = [...this.followUps].filter(f => (f.organization_id || f.org_id || "default_tenant") === orgId);
+    if (userId) {
+      list = list.filter(f => f.userId === userId || f.employeeId === userId);
+    }
+    return list.sort((a, b) => new Date(a.scheduledDate || a.nextDate) - new Date(b.scheduledDate || b.nextDate));
+  }
+
   addFollowUp(data) {
     const id = `flw_${uuidv4().slice(0, 8)}`;
+    const orgId = data.organization_id || data.org_id || "default_tenant";
     const newFollowUp = {
       id,
       _id: id,
+      organization_id: orgId,
+      org_id: orgId,
       status: "Pending",
       employeeId: data.userId || data.employeeId,
       nextDate: data.scheduledDate || data.nextDate,
@@ -945,11 +1005,22 @@ class PersistentDataStore {
     return list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   }
 
+  getNotificationsForOrg(orgId = "default_tenant", userId = null) {
+    let list = [...this.notifications].filter(n => (n.organization_id || n.org_id || "default_tenant") === orgId);
+    if (userId) {
+      list = list.filter(n => n.userId === userId || n.userId === "all");
+    }
+    return list.sort((a, b) => new Date(b.createdAt || b.timestamp) - new Date(a.createdAt || a.timestamp));
+  }
+
   addNotification(notifData) {
     const id = `notif_${uuidv4().slice(0, 8)}`;
+    const orgId = notifData.organization_id || notifData.org_id || "default_tenant";
     const newNotif = {
       id,
       _id: id,
+      organization_id: orgId,
+      org_id: orgId,
       isRead: false,
       createdAt: new Date().toISOString(),
       ...notifData
@@ -959,8 +1030,10 @@ class PersistentDataStore {
     return newNotif;
   }
 
-  markNotificationRead(id) {
-    const notif = this.notifications.find(n => n.id === id || n._id === id);
+  markNotificationRead(id, orgId = null) {
+    const notif = this.notifications.find(
+      n => (n.id === id || n._id === id) && (!orgId || (n.organization_id || n.org_id || "default_tenant") === orgId)
+    );
     if (notif) {
       notif.isRead = true;
       this.save();
@@ -968,8 +1041,9 @@ class PersistentDataStore {
     return notif;
   }
 
-  markAllNotificationsRead(userId = null) {
+  markAllNotificationsRead(userId = null, orgId = null) {
     this.notifications.forEach(n => {
+      if (orgId && (n.organization_id || n.org_id || "default_tenant") !== orgId) return;
       if (!userId || n.userId === userId || n.userId === "all") {
         n.isRead = true;
       }
@@ -1089,35 +1163,36 @@ class PersistentDataStore {
   }
 
   // --- API Keys Management ---
-  getApiKeys() {
-    return (this.apiKeys || []).map(k => ({
-      id: k.id,
-      name: k.name,
-      prefix: k.prefix,
-      created_by: k.created_by,
-      last_used_at: k.last_used_at,
-      revoked_at: k.revoked_at,
-      created_at: k.created_at
-    }));
+  getApiKeys(orgId = "default_tenant") {
+    return (this.apiKeys || [])
+      .filter(k => (k.organization_id || k.org_id || "default_tenant") === orgId)
+      .map(k => ({
+        id: k.id,
+        organization_id: k.organization_id || k.org_id || "default_tenant",
+        name: k.name,
+        prefix: k.prefix,
+        created_by: k.created_by,
+        last_used_at: k.last_used_at,
+        revoked_at: k.revoked_at,
+        created_at: k.created_at
+      }));
   }
 
-  async createApiKey({ name, createdBy = "admin" }) {
+  async createApiKey({ name, createdBy = "admin", orgId = "default_tenant" }) {
     if (!this.apiKeys) this.apiKeys = [];
     const rawKey = `lq_live_${uuidv4().replace(/-/g, "")}`;
     const prefix = rawKey.slice(0, 12);
-    // Hash key using crypto
     let keyHash = "";
     if (globalThis.crypto?.subtle) {
       const data = new TextEncoder().encode(rawKey);
       const hashBuffer = await globalThis.crypto.subtle.digest("SHA-256", data);
       keyHash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, "0")).join("");
-    } else {
-      keyHash = prefix; // Fallback
     }
 
     const keyRecord = {
       id: `key_${uuidv4().slice(0, 8)}`,
-      org_id: "default_tenant",
+      organization_id: orgId,
+      org_id: orgId,
       name: name || "Default API Key",
       key_hash: keyHash,
       prefix: `${prefix}...`,
@@ -1130,9 +1205,16 @@ class PersistentDataStore {
     this.apiKeys.unshift(keyRecord);
     this.save();
 
-    // Plain key is only returned ONCE upon creation
     return {
-      keyRecord,
+      keyRecord: {
+        id: keyRecord.id,
+        organization_id: orgId,
+        name: keyRecord.name,
+        prefix: keyRecord.prefix,
+        created_by: keyRecord.created_by,
+        created_at: keyRecord.created_at,
+        key_hash: keyRecord.key_hash
+      },
       plainKey: rawKey
     };
   }
@@ -1146,7 +1228,7 @@ class PersistentDataStore {
       keyHash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, "0")).join("");
     }
 
-    const matched = this.apiKeys.find(k => (k.key_hash === keyHash || plainKey.startsWith(k.prefix?.replace("...", ""))) && !k.revoked_at);
+    const matched = this.apiKeys.find(k => keyHash && k.key_hash === keyHash && !k.revoked_at);
     if (matched) {
       matched.last_used_at = new Date().toISOString();
       this.save();
@@ -1155,14 +1237,16 @@ class PersistentDataStore {
     return null;
   }
 
-  revokeApiKey(id) {
-    const key = (this.apiKeys || []).find(k => k.id === id);
+  revokeApiKey(id, orgId = null) {
+    const key = (this.apiKeys || []).find(
+      k => k.id === id && (!orgId || (k.organization_id || k.org_id || "default_tenant") === orgId)
+    );
     if (key) {
       key.revoked_at = new Date().toISOString();
       this.save();
-      return true;
+      return key;
     }
-    return false;
+    return null;
   }
 
   // --- Field Mappings ---

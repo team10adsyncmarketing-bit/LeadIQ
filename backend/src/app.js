@@ -1,7 +1,8 @@
 import express from "express";
 import cors from "cors";
-import { resolveAuthContext } from "./middleware/auth.js";
+import { requestLoggerMiddleware } from "./middleware/requestLogger.js";
 import { checkNeonHealth } from "./db/neon.js";
+import authRouter from "./routes/auth.js";
 import apiRouter from "./routes/api.js";
 import integrationsRouter from "./routes/integrations.js";
 import privyrRouter, { publicLeadsRouter } from "./routes/privyrIntegrations.js";
@@ -29,7 +30,7 @@ export function createApp() {
     }
   }));
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
-  app.use(resolveAuthContext);
+  app.use(requestLoggerMiddleware);
 
   // Health check endpoint (includes Neon Postgres status when configured)
   app.get("/health", async (_req, res) => {
@@ -43,8 +44,9 @@ export function createApp() {
     });
   });
 
-  // API Routes
+  // Public & Auth Routes
   app.use("/api/public", publicLeadsRouter);
+  app.use("/api", authRouter);
   app.use("/api/oauth", oauthRouter);
   app.use("/api/webhooks", webhooksRouter);
   app.use("/api/v1", v1Router);
@@ -53,6 +55,24 @@ export function createApp() {
   app.use("/api/integrations", privyrRouter);
   app.use("/api/integrations", integrationsRouter);
   app.use("/api", apiRouter);
+
+  // Centralized Error Handler (never expose stack traces in JSON responses)
+  app.use((err, req, res, _next) => {
+    const status = err?.status || err?.statusCode || (err?.type === "entity.parse.failed" ? 400 : 500);
+    console.error(JSON.stringify({
+      ts: new Date().toISOString(),
+      level: "error",
+      requestId: req?.requestId || null,
+      status,
+      message: err?.message || "Internal server error"
+    }));
+    if (res.headersSent) return;
+    res.status(status).json({
+      success: false,
+      error: status >= 500 ? "Internal server error" : (err?.message || "Invalid request"),
+      requestId: req?.requestId || null
+    });
+  });
 
   return app;
 }

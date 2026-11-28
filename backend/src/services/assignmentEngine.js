@@ -3,29 +3,29 @@ import { logActivity } from "./activityLogger.js";
 import { broadcastEvent } from "./socketService.js";
 
 /**
- * Assign a single lead to a specific user (or team)
+ * Assign a single lead to a specific user (or team) within the same organization.
  */
-export function assignLead(leadId, targetId, actorUser = null) {
+export function assignLead(leadId, targetId, actorUser = null, organizationId = null) {
   const lead = store.getLeadById(leadId);
-  if (!lead) throw new Error("Lead not found");
+  const orgId = String(organizationId || lead?.organization_id || lead?.org_id || "default_tenant");
+  if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    throw new Error("Lead not found");
+  }
 
-  // RBAC Permission Check: Sales Executive cannot reassign leads belonging to others
   if (actorUser?.role === "Sales Executive" && lead.assignedTo && lead.assignedTo !== actorUser.id) {
     throw new Error("Permission Denied: Sales Executives cannot reassign leads owned by other team members.");
   }
 
-  // Check if target is a team or a user
-  const isTeam = targetId.startsWith("team_") || Boolean(store.getTeamById(targetId));
+  const isTeam = targetId.startsWith("team_") || Boolean(store.getTeamById(targetId, orgId));
   let targetUser = null;
   let targetTeam = null;
 
   if (isTeam) {
-    targetTeam = store.getTeamById(targetId);
-    if (!targetTeam) throw new Error("Target team not found");
-    // Pick an active member in team via round robin if members exist
+    targetTeam = store.getTeamById(targetId, orgId);
+    if (!targetTeam) throw new Error("Target team not found in organization");
     if (targetTeam.members && targetTeam.members.length > 0) {
       const activeMembers = targetTeam.members
-        .map(mId => store.getUserById(mId))
+        .map(mId => store.getUserById(mId, orgId))
         .filter(u => u && u.status === "active");
       if (activeMembers.length > 0) {
         targetUser = activeMembers[store.roundRobinIndex % activeMembers.length];
@@ -33,14 +33,14 @@ export function assignLead(leadId, targetId, actorUser = null) {
       }
     }
   } else {
-    targetUser = store.getUserById(targetId);
-    if (!targetUser) throw new Error("Target user not found");
+    targetUser = store.getUserById(targetId, orgId);
+    if (!targetUser) throw new Error("Target user not found in organization");
     if (targetUser.team) {
-      targetTeam = store.getTeams().find(t => t.id === targetUser.team || t.teamName === targetUser.team);
+      targetTeam = store.getTeamsForOrg(orgId).find(t => t.id === targetUser.team || t.teamName === targetUser.team);
     }
   }
 
-  const oldAssignee = lead.assignedTo ? store.getUserById(lead.assignedTo) : null;
+  const oldAssignee = lead.assignedTo ? store.getUserById(lead.assignedTo, orgId) : null;
   const assignedUserId = targetUser ? targetUser.id : null;
   const assignedTeamId = targetTeam ? targetTeam.id : lead.assigned_team_id || null;
 
@@ -53,10 +53,7 @@ export function assignLead(leadId, targetId, actorUser = null) {
   }
   lead.updatedAt = new Date().toISOString();
 
-  // Record in assignment history
-  if (!Array.isArray(lead.assignment_history)) {
-    lead.assignment_history = [];
-  }
+  if (!Array.isArray(lead.assignment_history)) lead.assignment_history = [];
   lead.assignment_history.unshift({
     assignedTo: assignedUserId,
     assignedToName: targetUser?.name || "Unassigned",
@@ -64,13 +61,13 @@ export function assignLead(leadId, targetId, actorUser = null) {
     assignedBy: actorUser?.name || "System",
     assignedById: actorUser?.id || "sys",
     timestamp: new Date().toISOString(),
-    reason: oldAssignee 
-      ? `Reassigned from ${oldAssignee.name} to ${targetUser?.name || targetTeam?.teamName}` 
+    reason: oldAssignee
+      ? `Reassigned from ${oldAssignee.name} to ${targetUser?.name || targetTeam?.teamName}`
       : `Assigned to ${targetUser?.name || targetTeam?.teamName}`
   });
 
-  // Log activity
   logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
     userId: actorUser?.id || "sys_engine",
@@ -78,14 +75,14 @@ export function assignLead(leadId, targetId, actorUser = null) {
     userRole: actorUser?.role || "System",
     actionType: "LEAD_ASSIGNED",
     title: `Assigned to ${targetUser ? targetUser.name : targetTeam.teamName}`,
-    description: oldAssignee 
-      ? `Reassigned from ${oldAssignee.name} to ${targetUser ? targetUser.name : targetTeam.teamName}` 
+    description: oldAssignee
+      ? `Reassigned from ${oldAssignee.name} to ${targetUser ? targetUser.name : targetTeam.teamName}`
       : `Fresh assignment to ${targetUser ? targetUser.name : targetTeam.teamName}`,
     badgeColor: "info",
     metadata: { leadId, assignedTo: assignedUserId, assignedTeam: assignedTeamId }
   });
 
-  // Broadcast lead updated
+  store.save();
   broadcastEvent("lead:updated", lead);
 
   if (targetUser) {
@@ -101,16 +98,18 @@ export function assignLead(leadId, targetId, actorUser = null) {
 }
 
 /**
- * Round-Robin distribution across all active sales executives
+ * Round-Robin distribution across active sales executives in the organization.
  */
-export function executeRoundRobin() {
-  const reps = store.getSalesExecutives();
-  if (reps.length === 0) throw new Error("No active sales executives available");
+export function executeRoundRobin(organizationId = "default_tenant") {
+  const orgId = String(organizationId || "default_tenant");
+  const reps = store.getSalesExecutives(orgId);
+  if (reps.length === 0) throw new Error("No active sales executives available in organization");
 
-  const unassignedLeads = store.getLeads({ assignedTo: "unassigned" });
-  if (unassignedLeads.length === 0) return { assignedCount: 0, details: [] };
+  const unassignedLeads = store.getLeadsForOrg(orgId, { assignedTo: "unassigned" });
+  if (unassignedLeads.length === 0) return { assignedCount: 0, details: [], updatedLeads: [] };
 
   const results = [];
+  const updatedLeads = [];
   let currentIndex = store.roundRobinIndex;
 
   for (const lead of unassignedLeads) {
@@ -133,6 +132,7 @@ export function executeRoundRobin() {
     });
 
     logActivity({
+      organizationId: orgId,
       leadId: lead.id,
       leadName: `${lead.name} (${lead.company})`,
       userId: "sys_round_robin",
@@ -145,6 +145,7 @@ export function executeRoundRobin() {
       metadata: { leadId: lead.id, assignedTo: assignedRep.id }
     });
 
+    updatedLeads.push(lead);
     results.push({ leadId: lead.id, leadName: lead.name, assignedTo: assignedRep.name });
   }
 
@@ -152,18 +153,18 @@ export function executeRoundRobin() {
   store.save();
 
   broadcastEvent("leads:bulk_assigned", { count: results.length });
-  return { assignedCount: results.length, details: results };
+  return { assignedCount: results.length, details: results, updatedLeads };
 }
 
 /**
- * Workload-balanced auto-assignment for single incoming lead
+ * Workload-balanced auto-assignment for single incoming lead within its organization.
  */
 export function autoAssignLead(lead, actor = null) {
-  const reps = store.getSalesExecutives();
+  const orgId = String(lead.organization_id || lead.org_id || "default_tenant");
+  const reps = store.getSalesExecutives(orgId);
   if (reps.length === 0) return lead;
 
-  // Calculate current workload of each rep (active leads not won/lost)
-  const allLeads = store.getLeads();
+  const allLeads = store.getLeadsForOrg(orgId);
   const repWorkloads = reps.map(rep => {
     const activeCount = allLeads.filter(
       l => l.assignedTo === rep.id && !["Closed Won", "Closed Lost"].includes(l.status)
@@ -171,7 +172,6 @@ export function autoAssignLead(lead, actor = null) {
     return { rep, activeCount };
   });
 
-  // Sort by lowest workload first
   repWorkloads.sort((a, b) => a.activeCount - b.activeCount);
   const bestRep = repWorkloads[0].rep;
 
@@ -191,6 +191,7 @@ export function autoAssignLead(lead, actor = null) {
   });
 
   logActivity({
+    organizationId: orgId,
     leadId: lead.id,
     leadName: `${lead.name} (${lead.company})`,
     userId: actor?.id || "sys_auto",
@@ -215,32 +216,32 @@ export function autoAssignLead(lead, actor = null) {
 }
 
 /**
- * Bulk assign specific array of lead IDs to a target user or team
+ * Bulk assign specific array of lead IDs to a target user or team within organization.
  */
-export function bulkAssignLeads(leadIds, targetId, actorUser) {
-  const isTeam = targetId.startsWith("team_") || Boolean(store.getTeamById(targetId));
+export function bulkAssignLeads(leadIds, targetId, actorUser, organizationId = null) {
+  const orgId = String(organizationId || actorUser?.organizationId || "default_tenant");
+  const isTeam = targetId.startsWith("team_") || Boolean(store.getTeamById(targetId, orgId));
   let targetUser = null;
   let targetTeam = null;
 
   if (isTeam) {
-    targetTeam = store.getTeamById(targetId);
-    if (!targetTeam) throw new Error("Target team not found");
+    targetTeam = store.getTeamById(targetId, orgId);
+    if (!targetTeam) throw new Error("Target team not found in organization");
   } else {
-    targetUser = store.getUserById(targetId);
-    if (!targetUser) throw new Error("Target user not found");
+    targetUser = store.getUserById(targetId, orgId);
+    if (!targetUser) throw new Error("Target user not found in organization");
   }
 
   const updatedLeads = [];
   for (const id of leadIds) {
     const lead = store.getLeadById(id);
-    if (lead) {
+    if (lead && (lead.organization_id || lead.org_id || "default_tenant") === orgId) {
       let finalAssigneeId = targetUser ? targetUser.id : null;
       let finalTeamId = targetTeam ? targetTeam.id : null;
 
-      // If assigning to a team, distribute among team members
       if (isTeam && targetTeam.members && targetTeam.members.length > 0) {
         const activeMembers = targetTeam.members
-          .map(mId => store.getUserById(mId))
+          .map(mId => store.getUserById(mId, orgId))
           .filter(u => u && u.status === "active");
         if (activeMembers.length > 0) {
           finalAssigneeId = activeMembers[store.roundRobinIndex % activeMembers.length].id;
@@ -268,6 +269,7 @@ export function bulkAssignLeads(leadIds, targetId, actorUser) {
       updatedLeads.push(lead);
 
       logActivity({
+        organizationId: orgId,
         leadId: lead.id,
         leadName: `${lead.name} (${lead.company})`,
         userId: actorUser?.id || "usr_admin",

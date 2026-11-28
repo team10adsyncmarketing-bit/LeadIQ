@@ -1,5 +1,6 @@
 import express from "express";
 import { store } from "../store/index.js";
+import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
 import { PROVIDERS, getProviderStatus } from "../integrations/registry.js";
 import { handleWebsiteLead } from "../integrations/adapters/website.js";
 import { handleMetaWebhook } from "../integrations/adapters/meta.js";
@@ -9,8 +10,47 @@ import { handleLinkedInWebhook } from "../integrations/adapters/linkedIn.js";
 import { handleBatchLeadImport } from "../integrations/adapters/csvImport.js";
 import { broadcastEvent } from "../services/socketService.js";
 import { logActivity } from "../services/activityLogger.js";
+import { z } from "zod";
+import { urlSchema } from "../utils/validation.js";
 
 const router = express.Router();
+
+const SECRET_SETTINGS_KEYS = [
+  "apiKey",
+  "metaAppSecret",
+  "metaAccessToken",
+  "metaVerifyToken",
+  "googleAdsKey",
+  "whatsAppAccessToken",
+  "whatsAppVerifyToken",
+  "linkedInClientSecret",
+  "linkedInAccessToken"
+];
+
+function sanitizeSettings(settings = {}) {
+  const safe = { ...settings };
+  for (const key of SECRET_SETTINGS_KEYS) {
+    if (safe[key]) {
+      safe[`${key}Configured`] = true;
+      delete safe[key];
+    } else {
+      safe[`${key}Configured`] = false;
+    }
+  }
+  return safe;
+}
+
+const updateConfigSchema = z.object({
+  appPublicUrl: urlSchema.optional().or(z.literal("")),
+  metaVerifyToken: z.string().trim().max(200).optional(),
+  whatsAppVerifyToken: z.string().trim().max(200).optional(),
+  metaAppSecret: z.string().trim().max(200).optional(),
+  metaAccessToken: z.string().trim().max(500).optional(),
+  whatsAppAccessToken: z.string().trim().max(500).optional(),
+  googleAdsKey: z.string().trim().max(200).optional(),
+  linkedInClientSecret: z.string().trim().max(200).optional(),
+  linkedInAccessToken: z.string().trim().max(500).optional()
+});
 
 /**
  * Helper to compute the live public base URL
@@ -30,9 +70,10 @@ function getBaseUrl(req) {
 // ==============================================================================
 // 1. PROVIDER DIRECTORY & REAL CONNECTION STATUS
 // ==============================================================================
-router.get("/providers", (req, res) => {
+router.get("/providers", requireAuth, (req, res) => {
+  const orgId = req.auth.organizationId;
   const settings = store.getSettings();
-  const allLeads = store.getLeads();
+  const allLeads = store.getLeadsForOrg(orgId);
   const allLogs = store.getIngestionLogs(500);
   const baseUrl = getBaseUrl(req);
 
@@ -81,7 +122,9 @@ router.get("/providers", (req, res) => {
 // ==============================================================================
 // 2. INTEGRATION SETTINGS & WEBHOOK CONFIGURATION
 // ==============================================================================
-router.get("/config", (req, res) => {
+router.get("/config", requireAuth, requireOrgAdmin, (req, res) => {
+  const orgId = req.auth.organizationId;
+  const org = store.ensureOrganization(orgId);
   const settings = store.getSettings();
   const baseUrl = getBaseUrl(req);
 
@@ -109,16 +152,15 @@ function submitLeadFlowInquiry(e) {
     sourceCampaign: "Website_Inbound_Form"
   };
 
-  fetch("${baseUrl}/api/integrations/website-lead", {
+  fetch("${baseUrl}/api/public/leads/${org.public_key}", {
     method: "POST",
     headers: {
-      "Content-Type": "application/json",
-      "x-api-key": "${settings.apiKey}"
+      "Content-Type": "application/json"
     },
     body: JSON.stringify(data)
   })
   .then(res => res.json())
-  .then(res => {
+  .then(() => {
     alert("Thank you! Your enquiry has been received by our sales team.");
     form.reset();
   })
@@ -129,12 +171,12 @@ function submitLeadFlowInquiry(e) {
   res.json({
     success: true,
     data: {
-      settings,
+      settings: sanitizeSettings(settings),
       baseUrl,
       webhookUrls: {
         metaLeadAds: `${baseUrl}/api/integrations/meta/webhook`,
         googleAds: `${baseUrl}/api/integrations/google-ads`,
-        websiteLead: `${baseUrl}/api/integrations/website-lead`,
+        websiteLead: `${baseUrl}/api/public/leads/${org.public_key}`,
         whatsApp: `${baseUrl}/api/integrations/whatsapp/webhook`,
         linkedIn: `${baseUrl}/api/integrations/linkedin/webhook`,
         genericWebhook: `${baseUrl}/api/integrations/webhook`
@@ -144,26 +186,34 @@ function submitLeadFlowInquiry(e) {
   });
 });
 
-router.post("/config", (req, res) => {
-  const updated = store.updateSettings(req.body);
+router.post("/config", requireAuth, requireOrgAdmin, (req, res) => {
+  const parsed = updateConfigSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: parsed.error.issues[0]?.message || "Invalid configuration payload"
+    });
+  }
+  const updated = store.updateSettings(parsed.data);
   logActivity({
+    organizationId: req.auth.organizationId,
     leadId: null,
     leadName: "Settings Update",
-    userId: "usr_admin",
-    userName: "System Administrator",
-    userRole: "Admin",
+    userId: req.auth.userId,
+    userName: req.auth.name,
+    userRole: req.auth.role,
     actionType: "SETTINGS_UPDATED",
     title: "Integration Configuration Updated",
     description: "API keys, webhook tokens, or public URL updated.",
     badgeColor: "info"
   });
-  res.json({ success: true, data: updated });
+  res.json({ success: true, data: sanitizeSettings(updated) });
 });
 
 // ==============================================================================
 // 3. INGESTION LOGS & AUDIT TRAIL
 // ==============================================================================
-router.get("/logs", (req, res) => {
+router.get("/logs", requireAuth, (req, res) => {
   const { provider, status, limit } = req.query;
   const logs = store.getIngestionLogs(Number(limit) || 100, { provider, status });
   res.json({ success: true, data: logs });
@@ -277,13 +327,17 @@ router.post("/linkedin/webhook", async (req, res) => {
 // ==============================================================================
 // 10. CSV BATCH IMPORT
 // ==============================================================================
-router.post("/csv/import", async (req, res) => {
+router.post("/csv/import", requireAuth, requireOrgAdmin, async (req, res) => {
   try {
     const { rows, defaultSource, defaultCampaign } = req.body;
     if (!Array.isArray(rows) || rows.length === 0) {
       return res.status(400).json({ success: false, error: "Missing or empty rows array" });
     }
-    const outcome = await handleBatchLeadImport(rows, { defaultSource, defaultCampaign });
+    const outcome = await handleBatchLeadImport(rows, {
+      defaultSource,
+      defaultCampaign,
+      organizationId: req.auth.organizationId
+    });
     return res.status(200).json({ success: true, ...outcome });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
@@ -312,7 +366,7 @@ router.post("/webhook", async (req, res) => {
 // ==============================================================================
 // 12. PROVIDER TEST ACTIONS (Simulated Live Delivery)
 // ==============================================================================
-router.post("/test/:provider", async (req, res) => {
+router.post("/test/:provider", requireAuth, requireOrgAdmin, async (req, res) => {
   const { provider } = req.params;
   const settings = store.getSettings();
 
@@ -407,15 +461,16 @@ router.post("/test/:provider", async (req, res) => {
 // 13. DATA SAFETY ACTIONS (Safe Test Clear vs Full Clear)
 // ==============================================================================
 
-// Safe Clear: Deletes ONLY simulated test leads
-router.delete("/leads/test-only", (req, res) => {
+// Safe Clear: Deletes ONLY simulated test leads for current org
+router.delete("/leads/test-only", requireAuth, requireOrgAdmin, (req, res) => {
   const result = store.clearTestLeads();
   logActivity({
+    organizationId: req.auth.organizationId,
     leadId: null,
     leadName: "Test Cleanup",
-    userId: "usr_admin",
-    userName: "System Administrator",
-    userRole: "Admin",
+    userId: req.auth.userId,
+    userName: req.auth.name,
+    userRole: req.auth.role,
     actionType: "LEAD_DELETED",
     title: "Test Leads Purged Safely",
     description: `Removed ${result.removedCount} test leads. ${result.remainingCount} production leads preserved.`,
@@ -431,18 +486,24 @@ router.delete("/leads/test-only", (req, res) => {
   });
 });
 
-// Protected Full Clear: Requires explicit confirmation code
-router.post("/clear-all-leads", (req, res) => {
-  const { confirmationCode } = req.body;
+// Protected Full Clear: Requires explicit confirmation code & Admin role
+router.post("/clear-all-leads", requireAuth, requireOrgAdmin, (req, res) => {
+  const { confirmationCode } = req.body || {};
+  if (confirmationCode !== "CONFIRM_RESET_ALL_LEADS") {
+    return res.status(400).json({
+      success: false,
+      error: "Explicit confirmationCode ('CONFIRM_RESET_ALL_LEADS') is required."
+    });
+  }
 
-  // If called from UI, check confirmation code or allow if confirmed
   store.clearAllLeads();
   logActivity({
+    organizationId: req.auth.organizationId,
     leadId: null,
     leadName: "Full Database Reset",
-    userId: "usr_admin",
-    userName: "System Administrator",
-    userRole: "Admin",
+    userId: req.auth.userId,
+    userName: req.auth.name,
+    userRole: req.auth.role,
     actionType: "LEAD_DELETED",
     title: "All Leads, Activities & Follow-ups Cleared",
     description: "Database reset to pristine zero-lead state.",

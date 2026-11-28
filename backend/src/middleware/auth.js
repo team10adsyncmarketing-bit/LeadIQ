@@ -1,6 +1,7 @@
-import { store } from "../store/index.js";
+import { verifySessionToken } from "../utils/crypto.js";
 
 const ADMIN_ROLES = new Set(["admin", "super_admin"]);
+const loginAttempts = new Map();
 
 export function normalizeRole(role) {
   return String(role || "sales_executive").trim().toLowerCase().replace(/\s+/g, "_");
@@ -11,28 +12,38 @@ export function isAdminRole(role) {
 }
 
 /**
- * Resolve organization and actor context from headers, query, or store defaults.
+ * Verify signed HS256 JWT Bearer token on protected routes.
+ * Never trusts client-supplied X-Org-Id / X-User-Role / X-User-Id headers.
  */
-export function resolveAuthContext(req, _res, next) {
-  const headerUserId = req.headers["x-user-id"];
-  const headerOrgId = req.headers["x-org-id"] || req.headers["x-organization-id"];
-  const headerRole = req.headers["x-user-role"];
-
-  let user = headerUserId ? store.getUserById(headerUserId) : null;
-  if (!user && !headerUserId) {
-    // Fallback to default org admin only when no explicit user header is passed (backward-compatible)
-    user = store.getUsers().find(u => isAdminRole(u.role)) || store.getUsers()[0] || null;
+export async function requireAuth(req, res, next) {
+  const authHeader = req.headers?.authorization || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      error: "Authentication required. Provide a valid Bearer token.",
+      requestId: req.requestId
+    });
   }
 
-  const organizationId = String(headerOrgId || user?.org_id || user?.organizationId || "default_tenant");
-  const role = normalizeRole(headerRole || user?.role || "admin");
+  const token = authHeader.slice(7).trim();
+  const payload = await verifySessionToken(token);
+  if (!payload) {
+    return res.status(401).json({
+      success: false,
+      error: "Invalid or expired session token.",
+      requestId: req.requestId
+    });
+  }
 
+  const role = normalizeRole(payload.role);
   req.auth = {
-    userId: String(headerUserId || user?.id || "usr_admin"),
-    userName: user?.name || "Admin",
+    userId: String(payload.sub),
+    userName: payload.name || "User",
+    email: payload.email || "",
     role,
+    rawRole: payload.role || "Sales Executive",
     isAdmin: isAdminRole(role),
-    organizationId
+    organizationId: String(payload.org)
   };
 
   next();
@@ -43,13 +54,39 @@ export function resolveAuthContext(req, _res, next) {
  */
 export function requireOrgAdmin(req, res, next) {
   if (!req.auth) {
-    resolveAuthContext(req, res, () => {});
-  }
-  if (!req.auth?.isAdmin) {
-    return res.status(403).json({
+    return res.status(401).json({
       success: false,
-      error: "Forbidden: Only organization admins or super_admins can manage integrations."
+      error: "Authentication required.",
+      requestId: req.requestId
     });
   }
+  if (!req.auth.isAdmin) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Only organization admins or super_admins can perform this action.",
+      requestId: req.requestId
+    });
+  }
+  next();
+}
+
+/**
+ * Sliding-window rate limiter for auth endpoints (15 requests / 60s per key).
+ */
+export function rateLimitAuth(req, res, next) {
+  const ip = req.headers?.["cf-connecting-ip"] || req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown";
+  const email = String(req.body?.email || "").toLowerCase().trim();
+  const key = `${ip}:${email}`;
+  const now = Date.now();
+  const recent = (loginAttempts.get(key) || []).filter(ts => now - ts < 60000);
+  if (recent.length >= 15) {
+    return res.status(429).json({
+      success: false,
+      error: "Too many authentication attempts. Please wait 60 seconds and try again.",
+      requestId: req.requestId
+    });
+  }
+  recent.push(now);
+  loginAttempts.set(key, recent);
   next();
 }

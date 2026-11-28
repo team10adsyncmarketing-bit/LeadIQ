@@ -3,6 +3,11 @@ import { encryptTokenAES, decryptTokenAES, generateSecureToken } from "../utils/
 import { normalizePhoneE164 } from "../utils/phoneNormalizer.js";
 import { ingestLead, registerPostIngestHook } from "./leadIngestionPipeline.js";
 import { broadcastEvent } from "./socketService.js";
+import {
+  dbUpsertIntegration,
+  dbSaveWebhookEvent,
+  dbSaveWhatsappMessage
+} from "../db/repository.js";
 
 registerPostIngestHook((orgId, lead) => appendLeadToGoogleSheet(orgId, lead));
 
@@ -748,7 +753,7 @@ export async function sendWhatsAppMessage(organizationId, { leadId, phone, type 
   const json = await res.json();
   if (!res.ok || json.error) {
     const errMsg = json.error?.message || "WhatsApp Cloud API failed to send message.";
-    store.addWhatsappMessage({
+    const failedMsg = store.addWhatsappMessage({
       organization_id: organizationId,
       integration_id: integration.id,
       lead_id: leadId,
@@ -760,6 +765,7 @@ export async function sendWhatsAppMessage(organizationId, { leadId, phone, type 
       status: "failed",
       error: errMsg
     });
+    await dbSaveWhatsappMessage(organizationId, failedMsg);
     throw new Error(errMsg);
   }
 
@@ -776,6 +782,7 @@ export async function sendWhatsAppMessage(organizationId, { leadId, phone, type 
     body: type === "template" ? `[Template: ${templateName}]` : text,
     status: "sent"
   });
+  await dbSaveWhatsappMessage(organizationId, saved);
   return saved;
 }
 
@@ -927,18 +934,20 @@ export async function processQueuedWebhookEvent(eventId) {
       });
     }
 
-    store.updateWebhookEvent(ev.id, { status: "processed", attempts, error: null, next_retry_at: null });
+    const updatedEv = store.updateWebhookEvent(ev.id, { status: "processed", attempts, error: null, next_retry_at: null });
+    if (updatedEv) await dbSaveWebhookEvent(ev.organization_id, updatedEv);
     return { ok: true };
   } catch (err) {
     const maxAttempts = 3;
     const isDead = attempts >= maxAttempts;
     const backoffMs = Math.pow(3, attempts) * 60 * 1000; // 3m, 9m, 27m
-    store.updateWebhookEvent(ev.id, {
+    const updatedEv = store.updateWebhookEvent(ev.id, {
       status: isDead ? "dead_letter" : "failed",
       attempts,
       error: err.message || "Queue processing failed",
       next_retry_at: isDead ? null : new Date(Date.now() + backoffMs).toISOString()
     });
+    if (updatedEv) await dbSaveWebhookEvent(ev.organization_id, updatedEv);
     return { ok: false, deadLetter: isDead, error: err.message };
   }
 }

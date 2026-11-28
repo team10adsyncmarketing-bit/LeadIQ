@@ -3,6 +3,12 @@ import { normalizePhoneE164, normalizeEmail } from "../utils/phoneNormalizer.js"
 import { autoAssignLead } from "./assignmentEngine.js";
 import { logActivity } from "./activityLogger.js";
 import { broadcastEvent } from "./socketService.js";
+import {
+  dbEnsureOrg,
+  dbCreateLeadWithActivity,
+  dbUpdateLead,
+  dbUpsertIntegration
+} from "../db/repository.js";
 import { v4 as uuidv4 } from "uuid";
 
 // In-Memory Idempotency & Rate Limiting Cache
@@ -50,6 +56,7 @@ export async function ingestLead({
   cleanupExpiredCaches(now);
   const orgId = String(options.orgId || options.organizationId || "default_tenant");
   const org = store.ensureOrganization(orgId);
+  await dbEnsureOrg(org);
   const defaultCountry = options.defaultCountry || org?.default_country || process.env.DEFAULT_COUNTRY || "IN";
   const sourceProvider = options.sourceProvider || options.provider || connectionId || "website";
 
@@ -189,6 +196,7 @@ export async function ingestLead({
       if (dedupeAction === "merge") {
         // Log Re-engagement activity touchpoint
         logActivity({
+          organizationId: orgId,
           leadId: existingLead.id,
           leadName: `${existingLead.name} (${existingLead.company})`,
           userId: "sys_pipeline",
@@ -201,10 +209,13 @@ export async function ingestLead({
           metadata: { source, campaignName, customFields }
         });
 
-        store.updateLead(existingLead.id, {
+        const updatedExisting = store.updateLead(existingLead.id, {
           updatedAt: new Date().toISOString(),
           lastContactedAt: new Date().toISOString()
         });
+        if (updatedExisting) {
+          await dbUpdateLead(orgId, updatedExisting);
+        }
 
         broadcastEvent("lead:updated", existingLead);
 
@@ -256,15 +267,15 @@ export async function ingestLead({
       const team = store.getTeamById(defaultAssignment.targetId);
       const members = team?.members || [];
       assignedTeamId = defaultAssignment.targetId;
-      assignedUserId = members[0] || autoAssignLead(candidateLead).assignedTo || "usr_rep_1";
+      assignedUserId = members[0] || autoAssignLead(candidateLead, orgId).assignedTo || null;
       assignmentReason = `Integration Team (${team?.teamName || defaultAssignment.targetId})`;
     } else {
-      const assignmentResult = autoAssignLead(candidateLead);
-      assignedUserId = assignmentResult.assignedTo || "usr_rep_1";
-      assignedTeamId = assignmentResult.assignedTeam || "team_direct_01";
+      const assignmentResult = autoAssignLead(candidateLead, orgId);
+      assignedUserId = assignmentResult.assignedTo || null;
+      assignedTeamId = assignmentResult.assignedTeam || null;
       assignmentReason = assignmentResult.ruleName || "Round-Robin Engine";
     }
-    const assignedUser = store.getUserById(assignedUserId);
+    const assignedUser = assignedUserId ? store.getUserById(assignedUserId) : null;
 
     // 7. Persist Unified Lead Record (with AI Lead Score computed inline for Workers compatibility)
     let aiScore = 75;
@@ -328,10 +339,11 @@ export async function ingestLead({
     });
 
     if (integration) {
-      store.upsertIntegration(orgId, integration.provider, {
+      const updatedInt = store.upsertIntegration(orgId, integration.provider, {
         last_synced_at: new Date().toISOString(),
         last_error: null
       });
+      await dbUpsertIntegration(orgId, updatedInt);
     }
     if (options.leadSourceId) {
       const lsrc = store.listLeadSources(orgId).find(s => s.id === options.leadSourceId);
@@ -344,8 +356,9 @@ export async function ingestLead({
       }
     }
 
-    // 8. Log Inbound Activity Audit
-    logActivity({
+    // 8. Log Inbound Activity Audit & Persist to Neon Transactionally
+    const activityRecord = logActivity({
+      organizationId: orgId,
       leadId: leadRecord.id,
       leadName: `${leadRecord.name} (${leadRecord.company})`,
       userId: assignedUserId,
@@ -353,19 +366,22 @@ export async function ingestLead({
       userRole: assignedUser?.role || "Sales Executive",
       actionType: "LEAD_INGESTION",
       title: `Lead Ingested from ${source}`,
-      description: `New lead created and assigned to ${assignedUser?.name || "Rep"}. Campaign: ${campaignName}. Value: $${dealValue.toLocaleString()}`,
+      description: `New lead created and assigned to ${assignedUser?.name || "Unassigned"}. Campaign: ${campaignName}. Value: $${dealValue.toLocaleString()}`,
       badgeColor: "success",
       metadata: { connectionId, source, campaignName, dealValue }
     });
 
     // 9. Notifications & Real-Time Broadcast
-    store.addNotification({
+    const notifRecord = assignedUserId ? store.addNotification({
+      organization_id: orgId,
       userId: assignedUserId,
       title: "New Omnichannel Lead Assigned",
       message: `${leadRecord.name} (${leadRecord.company}) just submitted via ${source}.`,
       leadId: leadRecord.id,
       type: "lead_assigned"
-    });
+    }) : null;
+
+    await dbCreateLeadWithActivity(orgId, leadRecord, activityRecord, notifRecord);
 
     broadcastEvent("lead:created", leadRecord);
     broadcastEvent("integration:lead_received", {

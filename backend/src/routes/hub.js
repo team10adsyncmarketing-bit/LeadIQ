@@ -1,27 +1,44 @@
 import express from "express";
 import { store } from "../store/index.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
+import { requireAuth, requireOrgAdmin, isAdminRole } from "../middleware/auth.js";
+import { dbDeleteLead } from "../db/repository.js";
 
 const router = express.Router();
+router.use(requireAuth);
 
-// Track CSV batch imports for undo capability
-const csvImportBatches = new Map(); // batchId -> [leadIds]
+// Track CSV batch imports scoped by orgId for undo capability
+const csvImportBatches = new Map(); // batchId -> { orgId, leadIds }
+
+function maskConnection(conn, role, appPublicUrl) {
+  const includeSecret = isAdminRole(role);
+  const { secret, ...rest } = conn;
+  return {
+    ...rest,
+    has_secret: Boolean(secret),
+    webhook_url: includeSecret
+      ? `${appPublicUrl}/api/webhooks/leads/${conn.id}${secret ? `?token=${secret}` : ""}`
+      : `${appPublicUrl}/api/webhooks/leads/${conn.id}`,
+    curl_example: includeSecret
+      ? `curl -X POST "${appPublicUrl}/api/webhooks/leads/${conn.id}${secret ? `?token=${secret}` : ""}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name": "Sarah Connor", "phone": "+1555019283", "email": "sarah@cyberdyne.com", "message": "Demo request"}'`
+      : undefined
+  };
+}
 
 // ==============================================================================
 // 1. GET ALL INTEGRATION CONNECTIONS
 // ==============================================================================
 router.get("/connections", (req, res) => {
   const { category } = req.query;
-  const connections = store.getConnections(category);
+  const orgId = req.auth.organizationId;
+  const connections = store.getConnections(category).filter(
+    c => !c.org_id || c.org_id === orgId || c.org_id === "default_tenant"
+  );
   const host = req.get("host") || "localhost:5000";
   const protocol = req.protocol || "http";
   const appPublicUrl = process.env.APP_PUBLIC_URL || `${protocol}://${host}`;
 
-  const mapped = connections.map(c => ({
-    ...c,
-    webhook_url: `${appPublicUrl}/api/webhooks/leads/${c.id}${c.secret ? `?token=${c.secret}` : ""}`,
-    curl_example: `curl -X POST "${appPublicUrl}/api/webhooks/leads/${c.id}${c.secret ? `?token=${c.secret}` : ""}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name": "Sarah Connor", "phone": "+1555019283", "email": "sarah@cyberdyne.com", "message": "Demo request"}'`
-  }));
+  const mapped = connections.map(c => maskConnection(c, req.auth.role, appPublicUrl));
 
   res.json({
     success: true,
@@ -33,17 +50,17 @@ router.get("/connections", (req, res) => {
 // 1B. GET CONNECTED OAUTH SOCIAL ACCOUNTS (/settings/integrations/social)
 // ==============================================================================
 router.get("/social/connections", (req, res) => {
-  const connections = store.getSocialConnections();
+  const connections = store.getSocialConnections(req.auth.organizationId);
   res.json({
     success: true,
     connections
   });
 });
 
-router.post("/social/connections/:id/toggle-pause", (req, res) => {
+router.post("/social/connections/:id/toggle-pause", requireOrgAdmin, (req, res) => {
   const { id } = req.params;
   const conn = store.getSocialConnection(id);
-  if (!conn) {
+  if (!conn || conn.org_id !== req.auth.organizationId) {
     return res.status(404).json({ success: false, error: "Connection not found" });
   }
 
@@ -62,7 +79,8 @@ router.post("/social/connections/:id/toggle-pause", (req, res) => {
 // ==============================================================================
 router.get("/connections/:id", (req, res) => {
   const { id } = req.params;
-  const connection = store.getConnection(id);
+  const orgId = req.auth.organizationId;
+  const connection = store.getConnection(id, orgId);
   if (!connection) {
     return res.status(404).json({ success: false, error: "Connection not found" });
   }
@@ -75,9 +93,7 @@ router.get("/connections/:id", (req, res) => {
   res.json({
     success: true,
     connection: {
-      ...connection,
-      webhook_url: `${appPublicUrl}/api/webhooks/leads/${connection.id}${connection.secret ? `?token=${connection.secret}` : ""}`,
-      curl_example: `curl -X POST "${appPublicUrl}/api/webhooks/leads/${connection.id}${connection.secret ? `?token=${connection.secret}` : ""}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name": "Sarah Connor", "phone": "+1555019283", "email": "sarah@cyberdyne.com", "message": "Demo request"}'`,
+      ...maskConnection(connection, req.auth.role, appPublicUrl),
       field_mappings: mapping?.mappings || {}
     }
   });
@@ -86,8 +102,13 @@ router.get("/connections/:id", (req, res) => {
 // ==============================================================================
 // 3. UPDATE FIELD MAPPINGS FOR CONNECTION
 // ==============================================================================
-router.post("/connections/:id/mapping", (req, res) => {
+router.post("/connections/:id/mapping", requireOrgAdmin, (req, res) => {
   const { id } = req.params;
+  const orgId = req.auth.organizationId;
+  const connection = store.getConnection(id, orgId);
+  if (!connection) {
+    return res.status(404).json({ success: false, error: "Connection not found" });
+  }
   const { mappings } = req.body || {};
 
   const saved = store.saveFieldMapping(id, mappings);
@@ -103,13 +124,14 @@ router.post("/connections/:id/mapping", (req, res) => {
 // ==============================================================================
 router.post("/connections/:id/test", async (req, res) => {
   const { id } = req.params;
-  const connection = store.getConnection(id);
+  const orgId = req.auth.organizationId;
+  const connection = store.getConnection(id, orgId);
   if (!connection) {
     return res.status(404).json({ success: false, error: "Connection not found" });
   }
 
   const customPayload = req.body.payload || {
-    name: "Aarav Sharma (Test Lead)",
+    name: "Aarav Sharma",
     phone: "+91 98765 43210",
     email: "aarav.sharma@enterprise.in",
     company: "Apex Solutions India",
@@ -123,6 +145,7 @@ router.post("/connections/:id/test", async (req, res) => {
     source: connection.name,
     payload: customPayload,
     options: {
+      orgId,
       isTest: true,
       dedupeAction: "merge"
     }
@@ -134,14 +157,16 @@ router.post("/connections/:id/test", async (req, res) => {
 // ==============================================================================
 // 5. DISCONNECT CONNECTION
 // ==============================================================================
-router.post("/connections/:id/disconnect", (req, res) => {
+router.post("/connections/:id/disconnect", requireOrgAdmin, (req, res) => {
   const { id } = req.params;
+  const orgId = req.auth.organizationId;
+  const existing = store.getConnection(id, orgId);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: "Connection not found" });
+  }
   const updated = store.updateConnection(id, {
     status: "not_connected"
   });
-  if (!updated) {
-    return res.status(404).json({ success: false, error: "Connection not found" });
-  }
   res.json({ success: true, message: "Connection disconnected.", connection: updated });
 });
 
@@ -150,7 +175,10 @@ router.post("/connections/:id/disconnect", (req, res) => {
 // ==============================================================================
 router.get("/events", (req, res) => {
   const { connection_id, limit } = req.query;
-  const events = store.getEvents(connection_id || null, parseInt(limit) || 100);
+  const orgId = req.auth.organizationId;
+  const events = store.getEvents(connection_id || null, parseInt(limit) || 500)
+    .filter(e => (e.org_id || e.organization_id || "default_tenant") === orgId)
+    .slice(0, parseInt(limit) || 100);
   res.json({
     success: true,
     count: events.length,
@@ -161,10 +189,11 @@ router.get("/events", (req, res) => {
 // ==============================================================================
 // 7. RETRY INBOUND EVENT (ONE-CLICK RETRY ACTION)
 // ==============================================================================
-router.post("/events/:id/retry", async (req, res) => {
+router.post("/events/:id/retry", requireOrgAdmin, async (req, res) => {
   const { id } = req.params;
+  const orgId = req.auth.organizationId;
   const event = store.getEvent(id);
-  if (!event) {
+  if (!event || (event.org_id || event.organization_id || "default_tenant") !== orgId) {
     return res.status(404).json({ success: false, error: "Event not found" });
   }
 
@@ -173,6 +202,7 @@ router.post("/events/:id/retry", async (req, res) => {
     source: "Retry Dispatcher",
     payload: event.payload || {},
     options: {
+      orgId,
       isTest: true,
       dedupeAction: "merge"
     }
@@ -197,7 +227,6 @@ router.post("/csv/preview", (req, res) => {
   const sample = rows[0] || {};
   const columns = Object.keys(sample);
 
-  // Auto-detect mappings
   const detected = {};
   for (const col of columns) {
     const c = col.toLowerCase();
@@ -217,8 +246,12 @@ router.post("/csv/preview", (req, res) => {
   });
 });
 
-router.post("/csv/import", async (req, res) => {
+router.post("/csv/import", requireOrgAdmin, async (req, res) => {
   const { rows = [], dedupeAction = "skip" } = req.body;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ success: false, error: "No CSV rows received" });
+  }
+  const orgId = req.auth.organizationId;
   const batchId = `batch_${Date.now()}`;
   const importedLeadIds = [];
   let skippedCount = 0;
@@ -230,6 +263,7 @@ router.post("/csv/import", async (req, res) => {
       source: "CSV / Excel Import",
       payload: row,
       options: {
+        orgId,
         dedupeAction
       }
     });
@@ -242,7 +276,7 @@ router.post("/csv/import", async (req, res) => {
     }
   }
 
-  csvImportBatches.set(batchId, importedLeadIds);
+  csvImportBatches.set(batchId, { orgId, leadIds: importedLeadIds });
 
   res.json({
     success: true,
@@ -254,16 +288,18 @@ router.post("/csv/import", async (req, res) => {
   });
 });
 
-router.post("/csv/undo/:batch_id", (req, res) => {
+router.post("/csv/undo/:batch_id", requireOrgAdmin, async (req, res) => {
   const { batch_id } = req.params;
-  const leadIds = csvImportBatches.get(batch_id) || [];
-  if (!leadIds.length) {
+  const orgId = req.auth.organizationId;
+  const entry = csvImportBatches.get(batch_id);
+  if (!entry || entry.orgId !== orgId || !entry.leadIds.length) {
     return res.status(404).json({ success: false, error: "Batch not found or already undone." });
   }
 
   let deletedCount = 0;
-  for (const id of leadIds) {
+  for (const id of entry.leadIds) {
     const removed = store.deleteLead(id);
+    await dbDeleteLead(orgId, id);
     if (removed) deletedCount++;
   }
 

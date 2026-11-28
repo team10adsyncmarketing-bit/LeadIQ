@@ -3,6 +3,7 @@ import { store } from "../store/index.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
 import { hmacSha256, timingSafeEqualWeb, verifyMetaSignature } from "../utils/crypto.js";
 import { processQueuedWebhookEvent } from "../services/providerSyncService.js";
+import { dbSaveWebhookEvent } from "../db/repository.js";
 
 const router = express.Router();
 
@@ -132,6 +133,7 @@ router.post("/meta", async (req, res) => {
           },
           status: "received"
         });
+        await dbSaveWebhookEvent(orgId, event);
 
         if (!duplicate) {
           // If inline payload already has full contact fields (local/sandbox tests) without Graph token, ingest directly; otherwise queue Graph fetch
@@ -153,7 +155,8 @@ router.post("/meta", async (req, res) => {
               headers: req.headers,
               options: { orgId, sourceProvider: "meta" }
             });
-            store.updateWebhookEvent(event.id, { status: "processed", attempts: 1 });
+            const updatedEv = store.updateWebhookEvent(event.id, { status: "processed", attempts: 1 });
+            if (updatedEv) await dbSaveWebhookEvent(orgId, updatedEv);
           } else {
             await dispatchWebhookEvent(event.id);
           }

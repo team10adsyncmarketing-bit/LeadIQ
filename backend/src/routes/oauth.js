@@ -1,12 +1,10 @@
 import express from "express";
 import { store } from "../store/index.js";
-import { encryptTokenAES, decryptTokenAES, generateSecureToken } from "../utils/crypto.js";
+import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
+import { encryptTokenAES, signOAuthState, verifyOAuthState } from "../utils/crypto.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
 
 const router = express.Router();
-
-// In-Memory CSRF State Store (5 min TTL)
-const oauthStateCache = new Map();
 
 // Helper to get platform OAuth URLs and Scopes
 function getPlatformConfig(platform, redirectUri) {
@@ -55,9 +53,9 @@ function getPlatformConfig(platform, redirectUri) {
 
 // ==============================================================================
 // 1. START OAUTH: GET /api/oauth/:platform/start
-// Generates CSRF state and returns authorization URL
+// Generates signed CSRF state and returns authorization URL
 // ==============================================================================
-router.get("/:platform/start", async (req, res) => {
+router.get("/:platform/start", requireAuth, requireOrgAdmin, async (req, res) => {
   const { platform } = req.params;
   const host = req.get("host") || "localhost:5000";
   const protocol = req.protocol || "http";
@@ -69,12 +67,15 @@ router.get("/:platform/start", async (req, res) => {
     return res.status(400).json({ success: false, error: `Unsupported platform: ${platform}` });
   }
 
-  const state = generateSecureToken("state", 16);
-  oauthStateCache.set(state, { platform, createdAt: Date.now() });
+  const state = await signOAuthState({
+    platform,
+    organization_id: req.auth.organizationId,
+    user_id: req.auth.userId
+  });
 
   // If live credentials are not set in environment yet, provide an interactive sandbox connection URL
   if (!conf.clientId) {
-    const sandboxAuthUrl = `${appPublicUrl}/api/oauth/${platform}/callback?code=mock_oauth_code_${Date.now()}&state=${state}&sandbox=true`;
+    const sandboxAuthUrl = `${appPublicUrl}/api/oauth/${platform}/callback?code=mock_oauth_code_${Date.now()}&state=${encodeURIComponent(state)}&sandbox=true`;
     return res.json({
       success: true,
       authUrl: sandboxAuthUrl,
@@ -108,11 +109,13 @@ router.get("/:platform/callback", async (req, res) => {
   const { platform } = req.params;
   const { code, state, sandbox } = req.query;
 
-  // Verify CSRF state token
-  if (!state || !oauthStateCache.has(state)) {
-    return res.status(403).send("CSRF State Verification Failed. Please restart OAuth flow.");
+  // Verify signed CSRF state token
+  const statePayload = await verifyOAuthState(state);
+  if (!statePayload || statePayload.platform !== platform) {
+    return res.status(403).json({ success: false, error: "CSRF State Verification Failed. Please restart OAuth flow." });
   }
-  oauthStateCache.delete(state);
+  const orgId = statePayload.organization_id || "default_tenant";
+  const userId = statePayload.user_id || "Admin";
 
   const host = req.get("host") || "localhost:5000";
   const protocol = req.protocol || "http";
@@ -163,7 +166,7 @@ router.get("/:platform/callback", async (req, res) => {
 
     // Save Social Connection
     const connection = store.upsertSocialConnection({
-      org_id: "default_tenant",
+      org_id: orgId,
       platform,
       external_account_id: externalAccountId,
       display_name: displayName,
@@ -171,7 +174,7 @@ router.get("/:platform/callback", async (req, res) => {
       encrypted_access_token: encryptedToken,
       expires_at: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(), // 60 days
       status: "connected",
-      connected_by: "Admin"
+      connected_by: userId
     });
 
     // Redirect to frontend integration setup with connection ID
@@ -179,12 +182,12 @@ router.get("/:platform/callback", async (req, res) => {
     const frontendBase = (!rawAppUrl || rawAppUrl === "http://localhost:5000")
       ? "http://localhost:5173"
       : rawAppUrl;
-    const frontendTarget = `${frontendBase}/settings/integrations/social?connected=${platform}&id=${connection.id}`;
+    const frontendTarget = `${frontendBase}/settings/integrations/social?connected=${encodeURIComponent(platform)}&id=${encodeURIComponent(connection.id)}`;
     return res.redirect(frontendTarget);
 
   } catch (err) {
-    console.error("[OAuth Callback Error]:", err);
-    return res.status(500).send("OAuth Authorization failed: " + err.message);
+    console.error("[OAuth Callback Error]:", err?.message || err);
+    return res.status(500).json({ success: false, error: "OAuth authorization failed" });
   }
 });
 
@@ -192,11 +195,14 @@ router.get("/:platform/callback", async (req, res) => {
 // 3. GET PLATFORM RESOURCES: GET /api/oauth/:platform/resources
 // Fetches Pages and Lead Forms owned by the authenticated account for selection
 // ==============================================================================
-router.get("/:platform/resources", (req, res) => {
+router.get("/:platform/resources", requireAuth, requireOrgAdmin, (req, res) => {
   const { platform } = req.params;
   const { connectionId } = req.query;
 
   const conn = connectionId ? store.getSocialConnection(connectionId) : null;
+  if (conn && conn.org_id !== req.auth.organizationId) {
+    return res.status(404).json({ success: false, error: "Social connection not found" });
+  }
   const brandName = conn?.display_name || "Primary Account";
 
   // Available Pages & Lead Forms for user selection
@@ -251,12 +257,12 @@ router.get("/:platform/resources", (req, res) => {
 // 4. SUBSCRIBE FORMS & BACKFILL: POST /api/oauth/:platform/subscribe
 // Activates selected forms in social_sources and triggers 30-day historical backfill
 // ==============================================================================
-router.post("/:platform/subscribe", async (req, res) => {
+router.post("/:platform/subscribe", requireAuth, requireOrgAdmin, async (req, res) => {
   const { platform } = req.params;
   const { connectionId, selectedPages = [], selectedForms = [], backfill = true } = req.body;
 
   const connection = store.getSocialConnection(connectionId);
-  if (!connection) {
+  if (!connection || connection.org_id !== req.auth.organizationId) {
     return res.status(404).json({ success: false, error: "Social connection not found" });
   }
 
@@ -288,8 +294,12 @@ router.post("/:platform/subscribe", async (req, res) => {
 // ==============================================================================
 // 5. TOGGLE SOURCE ON/OFF: POST /api/oauth/:platform/toggle-source
 // ==============================================================================
-router.post("/:platform/toggle-source", (req, res) => {
+router.post("/:platform/toggle-source", requireAuth, requireOrgAdmin, (req, res) => {
   const { sourceId, enabled } = req.body;
+  const existing = (store.socialSources || []).find(s => s.id === sourceId);
+  if (!existing || existing.org_id !== req.auth.organizationId) {
+    return res.status(404).json({ success: false, error: "Source not found" });
+  }
   const updated = store.toggleSocialSource(sourceId, enabled);
   if (!updated) {
     return res.status(404).json({ success: false, error: "Source not found" });
@@ -300,8 +310,12 @@ router.post("/:platform/toggle-source", (req, res) => {
 // ==============================================================================
 // 6. DISCONNECT ACCOUNT: POST /api/oauth/:platform/disconnect
 // ==============================================================================
-router.post("/:platform/disconnect", (req, res) => {
+router.post("/:platform/disconnect", requireAuth, requireOrgAdmin, (req, res) => {
   const { connectionId } = req.body;
+  const conn = store.getSocialConnection(connectionId);
+  if (!conn || conn.org_id !== req.auth.organizationId) {
+    return res.status(404).json({ success: false, error: "Connection not found" });
+  }
   const deleted = store.deleteSocialConnection(connectionId);
   if (!deleted) {
     return res.status(404).json({ success: false, error: "Connection not found" });
@@ -313,16 +327,19 @@ router.post("/:platform/disconnect", (req, res) => {
 // 7. SEND TEST LEAD: POST /api/oauth/:platform/test-lead
 // Confirms end-to-end webhook delivery & agent auto-assignment
 // ==============================================================================
-router.post("/:platform/test-lead", async (req, res) => {
+router.post("/:platform/test-lead", requireAuth, requireOrgAdmin, async (req, res) => {
   const { platform } = req.params;
   const { connectionId } = req.body;
 
   const conn = store.getSocialConnection(connectionId);
+  if (conn && conn.org_id !== req.auth.organizationId) {
+    return res.status(404).json({ success: false, error: "Connection not found" });
+  }
   const sources = conn ? store.getSocialSources(connectionId) : [];
   const primaryForm = sources[0] || { external_form_id: "form_test", form_name: "Default Form" };
 
   const testPayload = {
-    name: "Samantha Wright (Live Test)",
+    name: "Samantha Wright",
     phone: "+1 555-765-4321",
     email: "samantha.wright@apexenergy.com",
     company: "Wright Commercial Real Estate",
@@ -337,7 +354,7 @@ router.post("/:platform/test-lead", async (req, res) => {
     connectionId: conn?.id || `conn_${platform}`,
     source: `${platform.toUpperCase()} Lead Ads`,
     payload: testPayload,
-    options: { isTest: true, dedupeAction: "merge" }
+    options: { orgId: req.auth.organizationId, isTest: true, dedupeAction: "merge" }
   });
 
   if (conn) {

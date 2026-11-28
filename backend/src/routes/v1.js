@@ -1,8 +1,15 @@
 import express from "express";
 import { store } from "../store/index.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
+import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
+import { dbUpsertApiKey } from "../db/repository.js";
+import { publicLeadSchema, safeNameSchema } from "../utils/validation.js";
+import { z } from "zod";
 
 const router = express.Router();
+const createApiKeySchema = z.object({
+  name: safeNameSchema.optional().default("Production API Key")
+});
 
 /**
  * API Key Authentication Middleware for /api/v1 routes
@@ -42,22 +49,30 @@ async function requireApiKey(req, res, next) {
 // 1. INBOUND LEAD REST API: POST /api/v1/leads
 // ==============================================================================
 router.post("/leads", requireApiKey, async (req, res) => {
-  const body = req.body || {};
+  const parsed = publicLeadSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: parsed.error.issues[0]?.message || "Validation failed"
+    });
+  }
 
-  // Basic validation
-  if (!body.name && !body.email && !body.phone) {
+  const body = parsed.data;
+  if (!body.name && !body.full_name && !body.fullName && !body.email && !body.phone) {
     return res.status(400).json({
       success: false,
       error: "Validation failed: At least one contact attribute (name, email, or phone) must be provided."
     });
   }
 
+  const orgId = req.apiKey.organization_id || req.apiKey.org_id || "default_tenant";
   const result = await ingestLead({
     connectionId: "conn_zapier",
     source: body.source || "REST API / Zapier",
     payload: body,
     headers: req.headers,
     options: {
+      orgId,
       defaultCountry: body.country || process.env.DEFAULT_COUNTRY || "IN",
       dedupeAction: body.dedupe_action || "merge"
     }
@@ -67,37 +82,52 @@ router.post("/leads", requireApiKey, async (req, res) => {
 });
 
 // ==============================================================================
-// 2. API KEYS MANAGEMENT ENDPOINTS
+// 2. API KEYS MANAGEMENT ENDPOINTS (STRICTLY ADMIN & ORG-SCOPED)
 // ==============================================================================
-router.get("/api-keys", (req, res) => {
-  const keys = store.getApiKeys();
+router.get("/api-keys", requireAuth, requireOrgAdmin, (req, res) => {
+  const orgId = req.auth.organizationId;
+  const keys = store.getApiKeys(orgId);
   res.json({
     success: true,
     keys
   });
 });
 
-router.post("/api-keys", async (req, res) => {
-  const { name } = req.body || {};
+router.post("/api-keys", requireAuth, requireOrgAdmin, async (req, res) => {
+  const parsed = createApiKeySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: parsed.error.issues[0]?.message || "Invalid API key name"
+    });
+  }
+  const orgId = req.auth.organizationId;
   const created = await store.createApiKey({
-    name: name || "Production API Key",
-    createdBy: "admin"
+    name: parsed.data.name,
+    createdBy: req.auth.userId,
+    organizationId: orgId
   });
+  await dbUpsertApiKey(orgId, created.keyRecord);
+
+  const safeRecord = { ...created.keyRecord };
+  delete safeRecord.key_hash;
 
   res.status(201).json({
     success: true,
     message: "API key generated successfully. Copy your key now as it will not be shown again.",
-    keyRecord: created.keyRecord,
+    keyRecord: safeRecord,
     plainKey: created.plainKey
   });
 });
 
-router.delete("/api-keys/:id", (req, res) => {
+router.delete("/api-keys/:id", requireAuth, requireOrgAdmin, async (req, res) => {
+  const orgId = req.auth.organizationId;
   const { id } = req.params;
-  const revoked = store.revokeApiKey(id);
+  const revoked = store.revokeApiKey(id, orgId);
   if (!revoked) {
     return res.status(404).json({ success: false, error: "API key not found." });
   }
+  await dbUpsertApiKey(orgId, revoked);
   res.json({ success: true, message: "API key has been revoked." });
 });
 

@@ -1,6 +1,12 @@
 import express from "express";
 import { store } from "../store/index.js";
-import { requireOrgAdmin } from "../middleware/auth.js";
+import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
+import {
+  dbEnsureOrg,
+  dbUpsertIntegration,
+  dbDisconnectIntegration
+} from "../db/repository.js";
+import { exotelCredentialsSchema, publicLeadSchema } from "../utils/validation.js";
 import {
   encryptTokenAES,
   hmacSha256,
@@ -71,17 +77,18 @@ function sanitizeIntegrationForBrowser(integration) {
 // =============================================================================
 // 1. LIST ALL PRIVYR-STYLE INTEGRATION CARDS FOR ORGANIZATION
 // =============================================================================
-privyrRouter.get("/", (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+privyrRouter.get("/", requireAuth, async (req, res) => {
+  const orgId = req.auth.organizationId;
   const org = store.ensureOrganization(orgId);
+  await dbEnsureOrg(org);
   const existing = store.listIntegrations(orgId);
   const orgLeads = store.getLeadsForOrg(orgId);
   const baseUrl = getPublicAppUrl(req);
 
-  const cards = getProviderCatalog().map((meta) => {
+  const cards = [];
+  for (const meta of getProviderCatalog()) {
     let record = existing.find(i => i.provider === meta.provider) || null;
 
-    // Website Forms work on day one — auto-initialize connected status for the org
     if (meta.provider === "website" && !record) {
       record = store.upsertIntegration(orgId, "website", {
         status: "connected",
@@ -93,15 +100,17 @@ privyrRouter.get("/", (req, res) => {
           defaultAssignment: { mode: "round_robin" }
         }
       });
+      await dbUpsertIntegration(orgId, record);
     }
 
-    // Google Ads gets a per-org webhook secret so webhook mode works even before dev token approval
     if (meta.provider === "google_ads" && record && !record.config?.webhookKey) {
       record = store.upsertIntegration(orgId, "google_ads", {
         config: {
+          ...record.config,
           webhookKey: generateDefaultGoogleAdsWebhookSecret()
         }
       });
+      await dbUpsertIntegration(orgId, record);
     }
 
     const creds = checkPlatformCredentials(meta.provider);
@@ -128,7 +137,7 @@ privyrRouter.get("/", (req, res) => {
     const sanitized = sanitizeIntegrationForBrowser(record);
     const googleWebhookKey = record?.config?.webhookKey || generateDefaultGoogleAdsWebhookSecret();
 
-    return {
+    cards.push({
       ...meta,
       integration: sanitized,
       status: meta.comingSoon ? "coming_soon" : (record?.status || "disconnected"),
@@ -143,10 +152,10 @@ privyrRouter.get("/", (req, res) => {
       websiteSigningSecret: meta.provider === "website" && req.auth?.isAdmin ? org.webhook_signing_secret : null,
       googleAdsWebhookUrl: meta.provider === "google_ads" ? `${baseUrl}/api/webhooks/google-ads` : null,
       googleAdsWebhookKey: meta.provider === "google_ads" ? googleWebhookKey : null
-    };
-  });
+    });
+  }
 
-  res.json({
+  return res.json({
     success: true,
     organization: {
       id: org.id,
@@ -162,7 +171,7 @@ privyrRouter.get("/", (req, res) => {
 // =============================================================================
 // 2. START OAUTH CONNECT FLOW (SIGNED SHORT-LIVED STATE)
 // =============================================================================
-privyrRouter.get("/:provider/connect", requireOrgAdmin, async (req, res) => {
+privyrRouter.get("/:provider/connect", requireAuth, requireOrgAdmin, async (req, res) => {
   const { provider } = req.params;
   const orgId = req.auth.organizationId;
   const baseUrl = getPublicAppUrl(req);
@@ -277,19 +286,22 @@ privyrRouter.get("/:provider/callback", async (req, res) => {
       config: configUpdates
     });
 
-    store.setIntegrationTokens(orgId, integration.id, {
+    const tokenRec = {
       encrypted_access_token: await encryptTokenAES(exchanged.accessToken),
       encrypted_refresh_token: exchanged.refreshToken ? await encryptTokenAES(exchanged.refreshToken) : null,
       expires_at: exchanged.expiresAt,
       scopes: exchanged.scopes || []
-    });
+    };
+    store.setIntegrationTokens(orgId, integration.id, tokenRec);
+    await dbUpsertIntegration(orgId, integration, tokenRec);
 
     return res.redirect(`${frontendBase}/integrations?connected=${encodeURIComponent(provider)}&integrationId=${encodeURIComponent(integration.id)}`);
   } catch (err) {
-    store.upsertIntegration(orgId, provider, {
+    const failedInt = store.upsertIntegration(orgId, provider, {
       status: "error",
       last_error: err.message || "OAuth authorization failed"
     });
+    await dbUpsertIntegration(orgId, failedInt);
     return res.redirect(`${frontendBase}/integrations?error=${encodeURIComponent(err.message || "OAuth failed")}`);
   }
 });
@@ -297,7 +309,7 @@ privyrRouter.get("/:provider/callback", async (req, res) => {
 // =============================================================================
 // 4. SELECT RESOURCES (PAGES, FORMS, CUSTOMERS, SHEETS, WABA)
 // =============================================================================
-privyrRouter.post("/:provider/select-resources", requireOrgAdmin, async (req, res) => {
+privyrRouter.post("/:provider/select-resources", requireAuth, requireOrgAdmin, async (req, res) => {
   const { provider } = req.params;
   const orgId = req.auth.organizationId;
   const integration = store.getIntegration(orgId, provider);
@@ -358,6 +370,7 @@ privyrRouter.post("/:provider/select-resources", requireOrgAdmin, async (req, re
       const updated = store.upsertIntegration(orgId, "google_ads", {
         config: { selectedCustomerIds: customerIds, loginCustomerId }
       });
+      await dbUpsertIntegration(orgId, updated);
       return res.json({ success: true, integration: sanitizeIntegrationForBrowser(updated) });
     }
 
@@ -371,6 +384,7 @@ privyrRouter.post("/:provider/select-resources", requireOrgAdmin, async (req, re
           columnMapping: columnMapping || ["createdAt", "name", "phone", "email", "company", "source", "campaign_name", "status"]
         }
       });
+      await dbUpsertIntegration(orgId, updated);
       return res.json({ success: true, integration: sanitizeIntegrationForBrowser(updated) });
     }
 
@@ -382,12 +396,15 @@ privyrRouter.post("/:provider/select-resources", requireOrgAdmin, async (req, re
         external_account_id: phoneNumberId || wabaId,
         config: { wabaId, phoneNumberId, displayPhoneNumber }
       });
+      let tokenRec = null;
       if (accessToken) {
-        store.setIntegrationTokens(orgId, updated.id, {
+        tokenRec = {
           encrypted_access_token: await encryptTokenAES(accessToken),
           scopes: ["whatsapp_business_management", "whatsapp_business_messaging"]
-        });
+        };
+        store.setIntegrationTokens(orgId, updated.id, tokenRec);
       }
+      await dbUpsertIntegration(orgId, updated, tokenRec);
       return res.json({ success: true, integration: sanitizeIntegrationForBrowser(updated) });
     }
 
@@ -400,7 +417,7 @@ privyrRouter.post("/:provider/select-resources", requireOrgAdmin, async (req, re
 // =============================================================================
 // 5. SYNC NOW, UPDATE ASSIGNMENT SETTINGS, DISCONNECT, COMING SOON INTEREST
 // =============================================================================
-privyrRouter.post("/:provider/sync", requireOrgAdmin, async (req, res) => {
+privyrRouter.post("/:provider/sync", requireAuth, requireOrgAdmin, async (req, res) => {
   const { provider } = req.params;
   const orgId = req.auth.organizationId;
   const integration = store.getIntegration(orgId, provider);
@@ -422,50 +439,61 @@ privyrRouter.post("/:provider/sync", requireOrgAdmin, async (req, res) => {
   }
 });
 
-privyrRouter.patch("/:provider/settings", requireOrgAdmin, (req, res) => {
+privyrRouter.patch("/:provider/settings", requireAuth, requireOrgAdmin, async (req, res) => {
   const { provider } = req.params;
   const orgId = req.auth.organizationId;
   const { defaultAssignment } = req.body || {};
   const updated = store.upsertIntegration(orgId, provider, {
     config: { defaultAssignment }
   });
+  await dbUpsertIntegration(orgId, updated);
   res.json({ success: true, integration: sanitizeIntegrationForBrowser(updated) });
 });
 
-privyrRouter.post("/:provider/disconnect", requireOrgAdmin, (req, res) => {
+privyrRouter.post("/:provider/disconnect", requireAuth, requireOrgAdmin, async (req, res) => {
   const { provider } = req.params;
   const orgId = req.auth.organizationId;
   const updated = store.disconnectIntegration(orgId, provider);
   if (!updated) {
     return res.status(404).json({ success: false, error: "Integration not found" });
   }
+  await dbDisconnectIntegration(orgId, updated.id);
   res.json({ success: true, integration: sanitizeIntegrationForBrowser(updated) });
 });
 
-privyrRouter.post("/:provider/interest", (req, res) => {
+privyrRouter.post("/:provider/interest", requireAuth, async (req, res) => {
   const { provider } = req.params;
-  const orgId = req.auth?.organizationId || "default_tenant";
+  const orgId = req.auth.organizationId;
   const updated = store.upsertIntegration(orgId, provider, {
-    config: { notifyRequested: true, notifyRequestedAt: new Date().toISOString(), requestedBy: req.auth?.userId }
+    config: { notifyRequested: true, notifyRequestedAt: new Date().toISOString(), requestedBy: req.auth.userId }
   });
+  await dbUpsertIntegration(orgId, updated);
   res.json({ success: true, integration: sanitizeIntegrationForBrowser(updated), message: `We'll notify you when ${provider} launches.` });
 });
 
 // =============================================================================
 // 6. EXOTEL PER-TENANT TEST & CONNECT
 // =============================================================================
-privyrRouter.post("/exotel/test", requireOrgAdmin, async (req, res) => {
+privyrRouter.post("/exotel/test", requireAuth, requireOrgAdmin, async (req, res) => {
+  const parsed = exotelCredentialsSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message || "Invalid Exotel credentials" });
+  }
   try {
-    const result = await validateExotelCredentials(req.body || {});
+    const result = await validateExotelCredentials(parsed.data);
     res.json({ success: true, ...result, message: "Exotel credentials verified." });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-privyrRouter.post("/exotel/connect", requireOrgAdmin, async (req, res) => {
+privyrRouter.post("/exotel/connect", requireAuth, requireOrgAdmin, async (req, res) => {
   const orgId = req.auth.organizationId;
-  const { apiKey, apiToken, accountSid, subdomain = "api.exotel.com", virtualNumber } = req.body || {};
+  const parsed = exotelCredentialsSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message || "Invalid Exotel credentials" });
+  }
+  const { apiKey, apiToken, accountSid, subdomain, virtualNumber } = parsed.data;
   try {
     await validateExotelCredentials({ apiKey, apiToken, accountSid, subdomain });
     const integration = store.upsertIntegration(orgId, "exotel", {
@@ -477,13 +505,16 @@ privyrRouter.post("/exotel/connect", requireOrgAdmin, async (req, res) => {
       last_error: null,
       config: { accountSid, subdomain, virtualNumber }
     });
-    store.setIntegrationTokens(orgId, integration.id, {
+    const tokenRec = {
       encrypted_access_token: await encryptTokenAES(JSON.stringify({ apiKey, apiToken, accountSid, subdomain, virtualNumber })),
       scopes: ["voice_calls"]
-    });
+    };
+    store.setIntegrationTokens(orgId, integration.id, tokenRec);
+    await dbUpsertIntegration(orgId, integration, tokenRec);
     res.json({ success: true, integration: sanitizeIntegrationForBrowser(integration) });
   } catch (err) {
-    store.upsertIntegration(orgId, "exotel", { status: "error", last_error: err.message });
+    const failedInt = store.upsertIntegration(orgId, "exotel", { status: "error", last_error: err.message });
+    await dbUpsertIntegration(orgId, failedInt);
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -491,13 +522,13 @@ privyrRouter.post("/exotel/connect", requireOrgAdmin, async (req, res) => {
 // =============================================================================
 // 7. FAILED / DEAD-LETTER WEBHOOK EVENTS & RETRY
 // =============================================================================
-privyrRouter.get("/events/failed", requireOrgAdmin, (req, res) => {
+privyrRouter.get("/events/failed", requireAuth, requireOrgAdmin, (req, res) => {
   const orgId = req.auth.organizationId;
   const events = store.listWebhookEvents(orgId, { status: ["failed", "dead_letter"] });
   res.json({ success: true, events });
 });
 
-privyrRouter.post("/events/:id/retry", requireOrgAdmin, async (req, res) => {
+privyrRouter.post("/events/:id/retry", requireAuth, requireOrgAdmin, async (req, res) => {
   const orgId = req.auth.organizationId;
   const ev = store.getWebhookEventById(orgId, req.params.id);
   if (!ev) {
@@ -510,7 +541,7 @@ privyrRouter.post("/events/:id/retry", requireOrgAdmin, async (req, res) => {
 // =============================================================================
 // 8. DOWNLOADABLE WORDPRESS PLUGIN FOR WEBSITE FORMS
 // =============================================================================
-privyrRouter.get("/website/wordpress-plugin.php", (req, res) => {
+privyrRouter.get("/website/wordpress-plugin.php", requireAuth, (req, res) => {
   const orgId = req.auth?.organizationId || "default_tenant";
   const org = store.ensureOrganization(orgId);
   const endpoint = `${getPublicAppUrl(req)}/api/public/leads/${org.public_key}`;
@@ -549,22 +580,22 @@ add_action('wpcf7_mail_sent', function($contact_form) {
 // =============================================================================
 // 9. WHATSAPP LEAD CHAT HISTORY, TEMPLATES & SEND COMPOSER
 // =============================================================================
-privyrRouter.get("/whatsapp/messages/:leadId", (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+privyrRouter.get("/whatsapp/messages/:leadId", requireAuth, (req, res) => {
+  const orgId = req.auth.organizationId;
   const messages = store.listWhatsappMessages(orgId, req.params.leadId);
   const lastInbound = [...messages].reverse().find(m => m.direction === "inbound");
   const windowOpen = Boolean(lastInbound && (Date.now() - new Date(lastInbound.created_at).getTime()) < 24 * 3600 * 1000);
   res.json({ success: true, messages, windowOpen });
 });
 
-privyrRouter.get("/whatsapp/templates", async (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+privyrRouter.get("/whatsapp/templates", requireAuth, async (req, res) => {
+  const orgId = req.auth.organizationId;
   const result = await listWhatsAppTemplates(orgId);
   res.json({ success: true, ...result });
 });
 
-privyrRouter.post("/whatsapp/send", async (req, res) => {
-  const orgId = req.auth?.organizationId || "default_tenant";
+privyrRouter.post("/whatsapp/send", requireAuth, async (req, res) => {
+  const orgId = req.auth.organizationId;
   const { leadId, phone, type = "text", text, templateName, languageCode } = req.body || {};
   if (!phone) {
     return res.status(400).json({ success: false, error: "Recipient phone number is required." });
@@ -598,6 +629,14 @@ publicLeadsRouter.post("/leads/:orgPublicKey", async (req, res) => {
   // Honeypot check (silent accept for bots)
   if (body._hp_trap || body.honeypot || body._bot_check) {
     return res.status(200).json({ success: true, status: "ignored_bot" });
+  }
+
+  const parsed = publicLeadSchema.safeParse(body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: parsed.error.issues[0]?.message || "Validation error"
+    });
   }
 
   // Per-org public rate limiting (60 req/min)

@@ -4,7 +4,9 @@ import { createApp } from "./app.js";
 import { store } from "./store/index.js";
 import { setSocketBroadcaster } from "./services/socketService.js";
 import { processQueuedWebhookEvent, runScheduledMaintenance } from "./services/providerSyncService.js";
-import { isNeonConfigured, loadStateFromNeon, enqueueNeonSync } from "./db/neon.js";
+import { isNeonConfigured, loadNormalizedStateFromNeon, redactDbError } from "./db/neon.js";
+import { dbSeedStoreIfEmpty } from "./db/repository.js";
+import { hashPassword } from "./utils/crypto.js";
 
 const app = createApp();
 
@@ -16,6 +18,9 @@ const ENV_KEYS = [
   "DEFAULT_COUNTRY",
   "DEFAULT_CURRENCY",
   "TIMEZONE",
+  "DEFAULT_DEMO_PASSWORD",
+  "JWT_SECRET",
+  "SESSION_SECRET",
   "ENCRYPTION_KEY",
   "TOKEN_ENCRYPTION_KEY",
   "INTEGRATION_ENCRYPTION_KEY",
@@ -33,6 +38,7 @@ const ENV_KEYS = [
   "GOOGLE_OAUTH_CLIENT_ID",
   "GOOGLE_OAUTH_CLIENT_SECRET",
   "GOOGLE_OAUTH_REDIRECT_URI",
+  "GOOGLE_LOGIN_REDIRECT_URI",
   "GOOGLE_DEVELOPER_TOKEN",
   "GOOGLE_ADS_DEVELOPER_TOKEN",
   "LINKEDIN_CLIENT_ID",
@@ -78,22 +84,34 @@ export class LeadFlowBackendDO extends DurableObject {
             "db_json",
             JSON.stringify(data)
           );
-          if (isNeonConfigured()) {
-            this.ctx.waitUntil(enqueueNeonSync(data));
-          }
         }
       });
+
+      const ensureDemoHashes = async () => {
+        let updated = false;
+        const demoPass = process.env.DEFAULT_DEMO_PASSWORD || "LeadIQ@2026";
+        for (const u of store.users || []) {
+          if (!u.password_hash) {
+            u.password_hash = await hashPassword(demoPass);
+            updated = true;
+          }
+        }
+        return updated;
+      };
 
       let hydratedFromNeon = false;
       if (isNeonConfigured()) {
         try {
-          const neonSnapshot = await loadStateFromNeon();
-          if (neonSnapshot) {
+          const neonSnapshot = await loadNormalizedStateFromNeon();
+          if (neonSnapshot && neonSnapshot.users && neonSnapshot.users.length > 0) {
             store.hydrateFromObject(neonSnapshot);
+            if (await ensureDemoHashes()) {
+              this.ctx.waitUntil(dbSeedStoreIfEmpty(store.serialize()));
+            }
             hydratedFromNeon = true;
           }
         } catch (err) {
-          console.error("[DO] Failed loading state from Neon, falling back to DO SQLite:", err.message);
+          console.error("[DO] Failed loading normalized state from Neon, falling back to DO SQLite:", redactDbError(err));
         }
       }
 
@@ -113,8 +131,9 @@ export class LeadFlowBackendDO extends DurableObject {
           store.initEmpty();
         }
 
+        await ensureDemoHashes();
         if (isNeonConfigured()) {
-          this.ctx.waitUntil(enqueueNeonSync(store.serialize()));
+          this.ctx.waitUntil(dbSeedStoreIfEmpty(store.serialize()));
         }
       }
 

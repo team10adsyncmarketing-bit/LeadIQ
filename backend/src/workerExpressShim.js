@@ -146,6 +146,8 @@ function express() {
 
     let statusCode = 200;
     const resHeaders = new Headers(corsHeaders);
+    resHeaders.set("Access-Control-Expose-Headers", "X-Request-Id");
+    const listeners = { finish: [] };
 
     let resolved = false;
     let finalResponse = null;
@@ -154,6 +156,13 @@ function express() {
       if (!resolved) {
         resolved = true;
         finalResponse = response;
+        for (const fn of listeners.finish) {
+          try {
+            fn();
+          } catch {
+            // ignore logging listener errors
+          }
+        }
       }
     };
 
@@ -168,12 +177,25 @@ function express() {
       body,
       rawBody,
       protocol: url.protocol.replace(":", ""),
+      ip: headersObj["cf-connecting-ip"] || headersObj["x-forwarded-for"] || "worker",
       get(name) {
         return headersObj[String(name).toLowerCase()];
       }
     };
 
     const res = {
+      get statusCode() {
+        return statusCode;
+      },
+      set statusCode(code) {
+        statusCode = code;
+      },
+      on(event, fn) {
+        if (event === "finish" && typeof fn === "function") {
+          listeners.finish.push(fn);
+        }
+        return res;
+      },
       status(code) {
         statusCode = code;
         return res;
@@ -181,6 +203,9 @@ function express() {
       setHeader(name, value) {
         resHeaders.set(name, String(value));
         return res;
+      },
+      getHeader(name) {
+        return resHeaders.get(name);
       },
       set(name, value) {
         resHeaders.set(name, String(value));
@@ -229,18 +254,61 @@ function express() {
       }
     };
 
+    const errorHandlers = entries.filter(
+      (entry) => entry.type === "middleware" && typeof entry.handler === "function" && entry.handler.length === 4
+    );
+
+    const dispatchError = async (err) => {
+      for (const errEntry of errorHandlers) {
+        if (resolved) break;
+        let nextCalled = false;
+        try {
+          const maybePromise = errEntry.handler(err, req, res, () => {
+            nextCalled = true;
+          });
+          if (maybePromise && typeof maybePromise.then === "function") {
+            await maybePromise;
+          }
+          if (!resolved && !nextCalled) break;
+        } catch (nestedErr) {
+          err = nestedErr;
+        }
+      }
+      if (!resolved) {
+        statusCode = err?.status || err?.statusCode || 500;
+        if (!resHeaders.has("Content-Type")) {
+          resHeaders.set("Content-Type", "application/json; charset=utf-8");
+        }
+        finish(new Response(
+          JSON.stringify({
+            success: false,
+            error: statusCode >= 500 ? "Internal server error" : (err?.message || "Request failed"),
+            requestId: req.requestId || null
+          }),
+          { status: statusCode, headers: resHeaders }
+        ));
+      }
+    };
+
     try {
       for (const entry of entries) {
         if (resolved) break;
 
         if (entry.type === "middleware") {
+          if (entry.handler.length === 4) continue;
           if (entry.prefix && !url.pathname.startsWith(entry.prefix)) continue;
           let nextCalled = false;
-          const maybePromise = entry.handler(req, res, () => {
+          let nextErr = null;
+          const maybePromise = entry.handler(req, res, (err) => {
+            if (err) nextErr = err;
             nextCalled = true;
           });
           if (maybePromise && typeof maybePromise.then === "function") {
             await maybePromise;
+          }
+          if (nextErr) {
+            await dispatchError(nextErr);
+            break;
           }
           if (!resolved && !nextCalled) {
             break;
@@ -257,11 +325,17 @@ function express() {
           for (const handler of entry.handlers) {
             if (resolved) break;
             let nextCalled = false;
-            const maybePromise = handler(req, res, () => {
+            let nextErr = null;
+            const maybePromise = handler(req, res, (err) => {
+              if (err) nextErr = err;
               nextCalled = true;
             });
             if (maybePromise && typeof maybePromise.then === "function") {
               await maybePromise;
+            }
+            if (nextErr) {
+              await dispatchError(nextErr);
+              break;
             }
             if (!resolved && !nextCalled) {
               break;
@@ -270,29 +344,21 @@ function express() {
         }
       }
     } catch (err) {
-      console.error("[WorkerExpress] Unhandled route error:", err);
-      return new Response(
-        JSON.stringify({ success: false, error: err?.message || "Internal server error" }),
-        {
-          status: 500,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            "Access-Control-Allow-Origin": requestOrigin
-          }
-        }
-      );
+      console.error("[WorkerExpress] Unhandled route error:", err?.message || err);
+      await dispatchError(err);
     }
 
     if (finalResponse) return finalResponse;
 
+    statusCode = 404;
+    if (!resHeaders.has("Content-Type")) {
+      resHeaders.set("Content-Type", "application/json; charset=utf-8");
+    }
     return new Response(
-      JSON.stringify({ success: false, error: `Route not found: ${method} ${url.pathname}` }),
+      JSON.stringify({ success: false, error: `Route not found: ${method} ${url.pathname}`, requestId: req.requestId || null }),
       {
         status: 404,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Access-Control-Allow-Origin": requestOrigin
-        }
+        headers: resHeaders
       }
     );
   };

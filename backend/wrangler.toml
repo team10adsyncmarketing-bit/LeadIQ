@@ -36,3 +36,31 @@ max_retries = 3
 # Free an unused cron trigger or upgrade to Workers Paid, then uncomment:
 # [triggers]
 # crons = ["*/15 * * * *"]
+
+[env.preview]
+name = "leadflow-crm-api-preview"
+
+[env.preview.alias]
+express = "./src/workerExpressShim.js"
+cors = "./src/workerCorsShim.js"
+
+[env.preview.vars]
+NODE_ENV = "preview"
+DEFAULT_COUNTRY = "IN"
+DEFAULT_CURRENCY = "INR"
+TIMEZONE = "Asia/Kolkata"
+APP_PUBLIC_URL = "https://leadflow-crm-2vc.pages.dev"
+
+[[env.preview.durable_objects.bindings]]
+name = "BACKEND_DO"
+class_name = "LeadFlowBackendDO"
+
+[[env.preview.queues.producers]]
+queue = "leadflow-integrations-queue-preview"
+binding = "INTEGRATION_QUEUE"
+
+[[env.preview.queues.consumers]]
+queue = "leadflow-integrations-queue-preview"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
