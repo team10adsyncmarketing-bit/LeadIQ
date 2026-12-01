@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Users, Shield, Plus, DollarSign, Target, Award, UserPlus, CheckCircle2, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "../components/SafeInput";
 
 export default function TeamsView() {
   const { users, currentUser } = useAuth();
@@ -289,7 +290,8 @@ export default function TeamsView() {
             <form onSubmit={handleCreateTeam}>
               <div style={{ marginBottom: "14px" }}>
                 <label className="form-label">Team Name *</label>
-                <input
+                <SafeInput
+                  policyType="label"
                   type="text"
                   className="form-input"
                   placeholder="e.g. APAC Growth Unit"
@@ -315,7 +317,8 @@ export default function TeamsView() {
 
                 <div>
                   <label className="form-label">Territory / Region</label>
-                  <input
+                  <SafeInput
+                    policyType="label"
                     type="text"
                     className="form-input"
                     value={region}
@@ -326,7 +329,8 @@ export default function TeamsView() {
 
               <div style={{ marginBottom: "16px" }}>
                 <label className="form-label">Target Revenue Goal (₹)</label>
-                <input
+                <SafeInput
+                  policyType="number"
                   type="number"
                   className="form-input"
                   value={targetRevenue}
@@ -355,7 +359,7 @@ export default function TeamsView() {
                           gap: "8px"
                         }}
                       >
-                        <input
+                        <SafeInput
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => {}}

@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from "react";
 import { Lock, Mail, User, Building2, LogIn, ShieldCheck, AlertCircle, Eye, EyeOff, Check, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import SafeInput from "./SafeInput";
+import { validateFieldByType } from "../../../shared/inputPolicy.js";
 
 function evaluatePasswordRules(pwd = "", name = "", email = "") {
   const emailPrefix = String(email || "").split("@")[0].toLowerCase().trim();
@@ -41,10 +43,23 @@ export default function AuthScreen() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setAuthError("");
+    const emailCheck = validateFieldByType("email", email, { required: true });
+    if (!emailCheck.ok) {
+      setAuthError(emailCheck.error);
+      return;
+    }
     if (mode === "register") {
-      if (!/^[A-Za-z '-]{2,60}$/.test(name.trim()) || !/[A-Za-z]/.test(name)) {
-        setAuthError("Name must be 2–60 characters using only letters, spaces, apostrophes, and hyphens.");
+      const nameCheck = validateFieldByType("name", name, { required: true });
+      if (!nameCheck.ok) {
+        setAuthError(nameCheck.error);
         return;
+      }
+      if (organizationName.trim()) {
+        const orgCheck = validateFieldByType("label", organizationName, { required: false });
+        if (!orgCheck.ok) {
+          setAuthError(orgCheck.error);
+          return;
+        }
       }
       if (!pwdEval.allValid) {
         setAuthError("Please satisfy all password security rules before registering.");
@@ -205,11 +220,12 @@ export default function AuthScreen() {
             <>
               <div>
                 <label style={{ display: "block", fontSize: "12px", color: "var(--text-muted, #94a3b8)", marginBottom: "6px" }}>
-                  Full Name (letters, spaces, apostrophes, hyphens)
+                  Full Name (letters, spaces, underscores)
                 </label>
                 <div style={{ position: "relative" }}>
                   <User size={15} style={{ position: "absolute", left: "12px", top: "11px", color: "var(--text-dim, #64748b)" }} />
-                  <input
+                  <SafeInput
+                    policyType="name"
                     type="text"
                     required
                     value={name}
@@ -226,7 +242,8 @@ export default function AuthScreen() {
                 </label>
                 <div style={{ position: "relative" }}>
                   <Building2 size={15} style={{ position: "absolute", left: "12px", top: "11px", color: "var(--text-dim, #64748b)" }} />
-                  <input
+                  <SafeInput
+                    policyType="label"
                     type="text"
                     value={organizationName}
                     onChange={(e) => setOrganizationName(e.target.value)}
@@ -245,7 +262,8 @@ export default function AuthScreen() {
             </label>
             <div style={{ position: "relative" }}>
               <Mail size={15} style={{ position: "absolute", left: "12px", top: "11px", color: "var(--text-dim, #64748b)" }} />
-              <input
+              <SafeInput
+                policyType="email"
                 type="email"
                 required
                 value={email}
@@ -263,7 +281,8 @@ export default function AuthScreen() {
             </label>
             <div style={{ position: "relative" }}>
               <Lock size={15} style={{ position: "absolute", left: "12px", top: "11px", color: "var(--text-dim, #64748b)" }} />
-              <input
+              <SafeInput
+                policyType="password"
                 type={showPassword ? "text" : "password"}
                 required
                 value={password}
@@ -280,6 +299,7 @@ export default function AuthScreen() {
                   position: "absolute",
                   right: "10px",
                   top: "9px",
+                  zIndex: 2,
                   background: "transparent",
                   border: "none",
                   cursor: "pointer",
@@ -300,7 +320,8 @@ export default function AuthScreen() {
                 </label>
                 <div style={{ position: "relative" }}>
                   <Lock size={15} style={{ position: "absolute", left: "12px", top: "11px", color: "var(--text-dim, #64748b)" }} />
-                  <input
+                  <SafeInput
+                    policyType="password"
                     type={showConfirmPassword ? "text" : "password"}
                     required
                     value={confirmPassword}

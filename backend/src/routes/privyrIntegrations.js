@@ -6,7 +6,13 @@ import {
   dbUpsertIntegration,
   dbDisconnectIntegration
 } from "../db/repository.js";
-import { exotelCredentialsSchema, publicLeadSchema } from "../utils/validation.js";
+import {
+  exotelCredentialsSchema,
+  publicLeadSchema,
+  whatsappSendSchema,
+  validateBody,
+  validateIdParams
+} from "../utils/validation.js";
 import {
   encryptTokenAES,
   hmacSha256,
@@ -474,31 +480,23 @@ privyrRouter.post("/:provider/interest", requireAuth, async (req, res) => {
 // =============================================================================
 // 6. EXOTEL PER-TENANT TEST & CONNECT
 // =============================================================================
-privyrRouter.post("/exotel/test", requireAuth, requireOrgAdmin, async (req, res) => {
-  const parsed = exotelCredentialsSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message || "Invalid Exotel credentials" });
-  }
+privyrRouter.post("/exotel/test", requireAuth, requireOrgAdmin, validateBody(exotelCredentialsSchema), async (req, res) => {
   try {
-    const result = await validateExotelCredentials(parsed.data);
+    const result = await validateExotelCredentials(req.validatedBody);
     res.json({ success: true, ...result, message: "Exotel credentials verified." });
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, field: "exotel", rule: "credentials", error: err.message });
   }
 });
 
-privyrRouter.post("/exotel/connect", requireAuth, requireOrgAdmin, async (req, res) => {
+privyrRouter.post("/exotel/connect", requireAuth, requireOrgAdmin, validateBody(exotelCredentialsSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
-  const parsed = exotelCredentialsSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message || "Invalid Exotel credentials" });
-  }
-  const { apiKey, apiToken, accountSid, subdomain, virtualNumber } = parsed.data;
+  const { apiKey, apiToken, accountSid, subdomain, virtualNumber } = req.validatedBody;
   try {
     await validateExotelCredentials({ apiKey, apiToken, accountSid, subdomain });
     const integration = store.upsertIntegration(orgId, "exotel", {
       status: "connected",
-      display_name: `Exotel (${virtualNumber || accountSid})`,
+      display_name: `Exotel ${virtualNumber || accountSid}`,
       external_account_id: accountSid,
       connected_by: req.auth.userId,
       last_synced_at: new Date().toISOString(),
@@ -515,7 +513,7 @@ privyrRouter.post("/exotel/connect", requireAuth, requireOrgAdmin, async (req, r
   } catch (err) {
     const failedInt = store.upsertIntegration(orgId, "exotel", { status: "error", last_error: err.message });
     await dbUpsertIntegration(orgId, failedInt);
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, field: "exotel", rule: "credentials", error: err.message });
   }
 });
 
@@ -580,7 +578,7 @@ add_action('wpcf7_mail_sent', function($contact_form) {
 // =============================================================================
 // 9. WHATSAPP LEAD CHAT HISTORY, TEMPLATES & SEND COMPOSER
 // =============================================================================
-privyrRouter.get("/whatsapp/messages/:leadId", requireAuth, (req, res) => {
+privyrRouter.get("/whatsapp/messages/:leadId", requireAuth, validateIdParams(["leadId"]), (req, res) => {
   const orgId = req.auth.organizationId;
   const messages = store.listWhatsappMessages(orgId, req.params.leadId);
   const lastInbound = [...messages].reverse().find(m => m.direction === "inbound");
@@ -594,30 +592,21 @@ privyrRouter.get("/whatsapp/templates", requireAuth, async (req, res) => {
   res.json({ success: true, ...result });
 });
 
-privyrRouter.post("/whatsapp/send", requireAuth, async (req, res) => {
+privyrRouter.post("/whatsapp/send", requireAuth, validateBody(whatsappSendSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
-  const { leadId, phone, type = "text", text, templateName, languageCode } = req.body || {};
-  if (!phone) {
-    return res.status(400).json({ success: false, error: "Recipient phone number is required." });
-  }
-  if (type === "text" && (!text || !String(text).trim())) {
-    return res.status(400).json({ success: false, error: "Message text cannot be empty." });
-  }
-  if (type === "template" && !templateName) {
-    return res.status(400).json({ success: false, error: "Template name is required outside the 24-hour window." });
-  }
+  const { leadId, phone, type, text, templateName, languageCode } = req.validatedBody;
   try {
     const saved = await sendWhatsAppMessage(orgId, { leadId, phone, type, text, templateName, languageCode });
     res.json({ success: true, message: saved });
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, field: "whatsapp", rule: "send", error: err.message });
   }
 });
 
 // =============================================================================
 // 10. PUBLIC WEBSITE FORMS ENDPOINT: POST /api/public/leads/:orgPublicKey
 // =============================================================================
-publicLeadsRouter.post("/leads/:orgPublicKey", async (req, res) => {
+publicLeadsRouter.post("/leads/:orgPublicKey", validateIdParams(["orgPublicKey"]), async (req, res) => {
   const { orgPublicKey } = req.params;
   const org = store.getOrganizationByPublicKey(orgPublicKey);
   if (!org) {
@@ -633,9 +622,12 @@ publicLeadsRouter.post("/leads/:orgPublicKey", async (req, res) => {
 
   const parsed = publicLeadSchema.safeParse(body);
   if (!parsed.success) {
+    const issue = parsed.error.issues[0] || {};
     return res.status(400).json({
       success: false,
-      error: parsed.error.issues[0]?.message || "Validation error"
+      field: issue.path?.join(".") || "body",
+      rule: issue.params?.rule || issue.code || "validation",
+      error: issue.message || "Validation error"
     });
   }
 
@@ -658,32 +650,31 @@ publicLeadsRouter.post("/leads/:orgPublicKey", async (req, res) => {
     }
   }
 
-  // Strict input validation (name or email or phone required; valid email/phone if present)
-  const name = body.name || body.full_name || body.fullName || [body.first_name, body.last_name].filter(Boolean).join(" ");
-  const phone = body.phone || body.phone_number || body.mobile || body.tel || "";
-  const email = body.email || body.email_address || "";
+  const clean = parsed.data;
+  const name = clean.name || clean.full_name || clean.fullName || [clean.first_name, clean.last_name].filter(Boolean).join(" ");
+  const phone = clean.phone || clean.phone_number || clean.mobile || clean.tel || "";
+  const email = clean.email || clean.email_address || "";
 
   if (!name && !phone && !email) {
-    return res.status(400).json({ success: false, error: "Validation error: provide at least name, phone, or email." });
-  }
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
-    return res.status(400).json({ success: false, error: "Validation error: invalid email format." });
-  }
-  if (phone && String(phone).replace(/[^\d]/g, "").length < 7) {
-    return res.status(400).json({ success: false, error: "Validation error: phone number must contain at least 7 digits." });
+    return res.status(400).json({
+      success: false,
+      field: "body",
+      rule: "required_contact",
+      error: "Validation error: provide at least name, phone, or email."
+    });
   }
 
   const websiteInt = store.getIntegration(org.id, "website");
   const result = await ingestLead({
     connectionId: "conn_website_embed",
-    source: body.source || "Website",
-    payload: body,
+    source: clean.source || "Website",
+    payload: clean,
     headers: req.headers,
     options: {
       orgId: org.id,
       sourceProvider: "website",
       integrationId: websiteInt?.id,
-      isTest: Boolean(body.is_test || body.isTest)
+      isTest: Boolean(clean.is_test || clean.isTest)
     }
   });
 

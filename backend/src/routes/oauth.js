@@ -340,7 +340,7 @@ router.post("/:platform/test-lead", requireAuth, requireOrgAdmin, async (req, re
 
   const testPayload = {
     name: "Samantha Wright",
-    phone: "+1 555-765-4321",
+    phone: "+15557654321",
     email: "samantha.wright@apexenergy.com",
     company: "Wright Commercial Real Estate",
     message: "Verified test lead from 1-Click Social Connect.",

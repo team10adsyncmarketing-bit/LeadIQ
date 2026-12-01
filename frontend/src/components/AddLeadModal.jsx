@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { X, UserPlus, Sparkles, Building, Phone, Mail, DollarSign, Layers } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "./SafeInput";
+import { validateFieldByType } from "../../../shared/inputPolicy.js";
 
 export default function AddLeadModal({ onClose, onLeadCreated }) {
   const { currentUser } = useAuth();
@@ -21,6 +23,19 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMessage("");
+    const checks = [
+      validateFieldByType("name", name, { required: true }),
+      validateFieldByType("label", company, { required: false }),
+      validateFieldByType("email", email, { required: false }),
+      validateFieldByType("phone", phone, { required: true }),
+      validateFieldByType("number", value, { required: false, max: 1_000_000_000 })
+    ];
+    const failed = checks.find(c => !c.ok);
+    if (failed) {
+      setErrorMessage(failed.error);
+      addToast({ type: "error", title: "Validation Error", message: failed.error });
+      return;
+    }
     setIsSubmitting(true);
 
     try {
@@ -107,8 +122,9 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "14px" }}>
             <div>
               <label className="form-label">Full Name *</label>
-              <input
+              <SafeInput
                 id="add-lead-name"
+                policyType="name"
                 type="text"
                 className="form-input"
                 placeholder="e.g. Jonathan Davis"
@@ -119,11 +135,12 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
             </div>
             <div>
               <label className="form-label">Company / Organization</label>
-              <input
+              <SafeInput
                 id="add-lead-company"
+                policyType="label"
                 type="text"
                 className="form-input"
-                placeholder="e.g. Apex Dynamics Ltd."
+                placeholder="e.g. Apex Dynamics Ltd"
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
               />
@@ -133,8 +150,9 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "14px" }}>
             <div>
               <label className="form-label">Email Address</label>
-              <input
+              <SafeInput
                 id="add-lead-email"
+                policyType="email"
                 type="email"
                 className="form-input"
                 placeholder="rajesh@company.in"
@@ -144,11 +162,12 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
             </div>
             <div>
               <label className="form-label">Phone Number (with +91) *</label>
-              <input
+              <SafeInput
                 id="add-lead-phone"
+                policyType="phone"
                 type="tel"
                 className="form-input"
-                placeholder="+91 98765 43210"
+                placeholder="+919876543210"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 required
@@ -194,8 +213,9 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
             </div>
             <div>
               <label className="form-label">Est. Value (₹)</label>
-              <input
+              <SafeInput
                 id="add-lead-value"
+                policyType="number"
                 type="number"
                 className="form-input"
                 value={value}
@@ -215,7 +235,7 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
             alignItems: "center",
             gap: "10px"
           }}>
-            <input
+            <SafeInput
               type="checkbox"
               id="auto-assign-checkbox"
               checked={autoAssign}

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Trash2, ArrowLeft, CheckCircle2 } from "lucide-react";
+import SafeInput from "../components/SafeInput";
 
 export default function DataDeletionView({ onBack }) {
   const [email, setEmail] = useState("");
@@ -42,7 +43,8 @@ export default function DataDeletionView({ onBack }) {
             <label style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-dim)", textTransform: "uppercase" }}>
               Enter Account Email or Business ID
             </label>
-            <input
+            <SafeInput
+              policyType="email"
               type="email"
               required
               placeholder="e.g. admin@yourcompany.com"

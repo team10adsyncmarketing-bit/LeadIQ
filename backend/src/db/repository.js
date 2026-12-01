@@ -36,7 +36,7 @@ async function insertLeadRow(client, orgId, lead) {
       lead.phone || "",
       lead.phoneE164 || lead.phone || "",
       lead.email || "",
-      lead.company || "Individual / Self",
+      lead.company || "Individual",
       lead.city || "Direct Inbound",
       lead.job_title || "",
       lead.website || "",

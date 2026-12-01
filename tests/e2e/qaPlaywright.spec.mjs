@@ -29,10 +29,15 @@ test.describe("LeadFlow CRM 2.0 E2E QA & Deployment Parity", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
 
-    // 1. Verify Register tab password checklist & show/hide toggle
+    // 1. Verify Register tab password checklist, show/hide toggle & SafeInput rejection
     await page.getByRole("button", { name: "Create Workspace" }).click();
     await expect(page.getByText("8 to 64 characters")).toBeVisible();
     await expect(page.getByText("Confirm Password")).toBeVisible();
+    const regNameInput = page.locator('input[placeholder="Priya Sharma"]');
+    await regNameInput.fill("<script>alert(1)</script>");
+    await expect(page.locator('[data-safe-input-error="true"]').first()).toBeVisible();
+    await expect(regNameInput).toHaveValue("");
+
     const pwdInput = page.locator('input[placeholder="••••••••"]');
     await expect(pwdInput).toHaveAttribute("type", "password");
     await page.getByRole("button", { name: "Show password" }).click();
@@ -43,9 +48,14 @@ test.describe("LeadFlow CRM 2.0 E2E QA & Deployment Parity", () => {
     await page.getByRole("button", { name: "Demo Admin" }).click();
     await expect(page.getByText("Aditya Verma (Admin)")).toBeVisible({ timeout: 15_000 });
 
-    // 2. Test Escape closes Add Lead modal cleanly
+    // 2. Test Escape closes Add Lead modal cleanly & SafeInput blocks fuzz probes
     await page.locator("#btn-add-lead-primary").click();
     await expect(page.locator("#add-lead-name")).toBeVisible();
+    await page.locator("#add-lead-name").fill("' OR '1'='1");
+    await expect(page.locator('[data-safe-input-error="true"]').first()).toBeVisible();
+    await expect(page.locator("#add-lead-name")).toHaveValue("");
+    await page.locator("#add-lead-company").fill("<b>test</b>");
+    await expect(page.locator("#add-lead-company")).toHaveValue("");
     await page.keyboard.press("Escape");
     await expect(page.locator("#add-lead-name")).toBeHidden();
 
@@ -63,18 +73,26 @@ test.describe("LeadFlow CRM 2.0 E2E QA & Deployment Parity", () => {
     await page.locator("#btn-submit-new-lead").click();
     await expect(page.locator("#add-lead-name")).toBeHidden({ timeout: 10_000 });
 
-    // 4. Reload browser and confirm persistence in Leads table, then clean up via UI Delete button
+    // 4. Reload browser and confirm persistence in Leads table, test drawer note fuzzing, then soft-delete
     await page.reload({ waitUntil: "networkidle" });
     await expect(page.getByText("Aditya Verma (Admin)")).toBeVisible({ timeout: 15_000 });
 
-    // Navigate to Leads tab and search for the QA_TEST_ lead
+    // Navigate to Leads tab, fuzz header search, then search by QA TEST Playwright name
     await page.getByText("All Leads & Pipeline").click();
-    await page.locator("#global-lead-search").fill(qaEmail);
-    const leadRow = page.getByText("QA TEST Playwright").first();
+    await page.locator("#global-lead-search").fill("{{7*7}}");
+    await expect(page.locator("#global-lead-search")).toHaveValue("");
+    await page.locator("#global-lead-search").fill(qaName);
+    const leadRow = page.getByText(qaName).first();
     await expect(leadRow).toBeVisible({ timeout: 10_000 });
 
-    // Open Lead Detail Drawer and soft-delete with confirmation dialog
+    // Open Lead Detail Drawer, test note fuzz rejection, then soft-delete with confirmation dialog
     await leadRow.click();
+    const notesTab = page.getByRole("button", { name: /Notes/i }).first();
+    if (await notesTab.isVisible()) {
+      await notesTab.click();
+      await page.locator("#drawer-add-note-input").fill("${7*7}");
+      await expect(page.locator("#drawer-add-note-input")).toHaveValue("");
+    }
     const deleteBtn = page.getByRole("button", { name: "Delete" });
     await expect(deleteBtn).toBeVisible({ timeout: 10_000 });
     page.once("dialog", dialog => dialog.accept());

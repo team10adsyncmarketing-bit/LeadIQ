@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useSocket } from "../context/SocketContext";
 import SocialIntegrationsView from "./SocialIntegrationsView";
+import SafeInput from "../components/SafeInput";
 
 export default function IntegrationsView() {
   const { addToast, socket } = useSocket();
@@ -498,8 +499,9 @@ export default function IntegrationsView() {
             {/* Search Input */}
             <div style={{ position: "relative", minWidth: "260px" }}>
               <Search size={15} style={{ position: "absolute", left: "12px", top: "12px", color: "var(--text-dim)" }} />
-              <input
-                type="text"
+              <SafeInput
+                policyType="search"
+                type="search"
                 placeholder="Search integrations..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
@@ -1050,7 +1052,8 @@ export default function IntegrationsView() {
                     Webhook Destination URL
                   </label>
                   <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
-                    <input
+                    <SafeInput
+                      policyType="url"
                       type="text"
                       readOnly
                       value={activeConnection.webhook_url}
@@ -1083,7 +1086,8 @@ export default function IntegrationsView() {
                       Secret Token (X-LeadIQ-Key)
                     </label>
                     <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
-                      <input
+                      <SafeInput
+                        policyType="token"
                         type="text"
                         readOnly
                         value={activeConnection.secret}
@@ -1184,14 +1188,16 @@ export default function IntegrationsView() {
                       WhatsApp Link &amp; QR Generator
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "12px" }}>
-                      <input
-                        type="text"
-                        placeholder="Business Phone (e.g. +1 555 123 4567)"
+                      <SafeInput
+                        policyType="phone"
+                        type="tel"
+                        placeholder="Business Phone (e.g. +15551234567)"
                         value={waPhone}
                         onChange={e => setWaPhone(e.target.value)}
                         style={{ padding: "8px 10px", fontSize: "12px", borderRadius: "4px", background: "rgba(0, 0, 0, 0.4)", border: "1px solid var(--border-subtle)", color: "#fff" }}
                       />
-                      <input
+                      <SafeInput
+                        policyType="note"
                         type="text"
                         placeholder="Prefilled Message"
                         value={waMessage}
@@ -1247,7 +1253,8 @@ export default function IntegrationsView() {
                     ].map(field => (
                       <div key={field.key} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <span style={{ color: "var(--text-dim)", fontSize: "11px" }}>{field.label}:</span>
-                        <input
+                        <SafeInput
+                          policyType="label"
                           type="text"
                           value={fieldMappings[field.key] || ""}
                           onChange={e => setFieldMappings({ ...fieldMappings, [field.key]: e.target.value })}
@@ -1523,7 +1530,8 @@ export default function IntegrationsView() {
                   <label style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-dim)" }}>
                     Key Name / Integration Label
                   </label>
-                  <input
+                  <SafeInput
+                    policyType="label"
                     type="text"
                     placeholder="e.g. Zapier Production, Make Scenarios, n8n Flow"
                     value={newKeyName}
@@ -1555,7 +1563,8 @@ export default function IntegrationsView() {
                     API key created! Copy this key now. For security, it will not be shown again.
                   </div>
                   <div style={{ display: "flex", gap: "8px" }}>
-                    <input
+                    <SafeInput
+                      policyType="token"
                       type="text"
                       readOnly
                       value={createdPlainKey}

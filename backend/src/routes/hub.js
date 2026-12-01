@@ -3,6 +3,14 @@ import { store } from "../store/index.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
 import { requireAuth, requireOrgAdmin, isAdminRole } from "../middleware/auth.js";
 import { dbDeleteLead } from "../db/repository.js";
+import {
+  publicLeadSchema,
+  eventsQuerySchema,
+  validateQuery,
+  validateIdParams,
+  validateCsvFilePayload,
+  validateCsvRowsStrict
+} from "../utils/validation.js";
 
 const router = express.Router();
 router.use(requireAuth);
@@ -57,7 +65,7 @@ router.get("/social/connections", (req, res) => {
   });
 });
 
-router.post("/social/connections/:id/toggle-pause", requireOrgAdmin, (req, res) => {
+router.post("/social/connections/:id/toggle-pause", requireOrgAdmin, validateIdParams(["id"]), (req, res) => {
   const { id } = req.params;
   const conn = store.getSocialConnection(id);
   if (!conn || conn.org_id !== req.auth.organizationId) {
@@ -77,7 +85,7 @@ router.post("/social/connections/:id/toggle-pause", requireOrgAdmin, (req, res) 
 // ==============================================================================
 // 2. GET SINGLE CONNECTION DETAILS & FIELD MAPPING
 // ==============================================================================
-router.get("/connections/:id", (req, res) => {
+router.get("/connections/:id", validateIdParams(["id"]), (req, res) => {
   const { id } = req.params;
   const orgId = req.auth.organizationId;
   const connection = store.getConnection(id, orgId);
@@ -102,7 +110,7 @@ router.get("/connections/:id", (req, res) => {
 // ==============================================================================
 // 3. UPDATE FIELD MAPPINGS FOR CONNECTION
 // ==============================================================================
-router.post("/connections/:id/mapping", requireOrgAdmin, (req, res) => {
+router.post("/connections/:id/mapping", requireOrgAdmin, validateIdParams(["id"]), (req, res) => {
   const { id } = req.params;
   const orgId = req.auth.organizationId;
   const connection = store.getConnection(id, orgId);
@@ -122,7 +130,7 @@ router.post("/connections/:id/mapping", requireOrgAdmin, (req, res) => {
 // ==============================================================================
 // 4. TRIGGER TEST LEAD FOR 60-SECOND WIZARD
 // ==============================================================================
-router.post("/connections/:id/test", async (req, res) => {
+router.post("/connections/:id/test", validateIdParams(["id"]), async (req, res) => {
   const { id } = req.params;
   const orgId = req.auth.organizationId;
   const connection = store.getConnection(id, orgId);
@@ -130,15 +138,30 @@ router.post("/connections/:id/test", async (req, res) => {
     return res.status(404).json({ success: false, error: "Connection not found" });
   }
 
-  const customPayload = req.body.payload || {
-    name: "Aarav Sharma",
-    phone: "+91 98765 43210",
-    email: "aarav.sharma@enterprise.in",
-    company: "Apex Solutions India",
-    city: "Mumbai",
-    message: "Interested in the enterprise product demonstration.",
-    source: connection.name
-  };
+  let customPayload;
+  if (req.body?.payload) {
+    const parsed = publicLeadSchema.safeParse(req.body.payload);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0] || {};
+      return res.status(400).json({
+        success: false,
+        field: issue.path?.join(".") || "payload",
+        rule: issue.params?.rule || issue.code || "validation",
+        error: issue.message || "Invalid test payload"
+      });
+    }
+    customPayload = parsed.data;
+  } else {
+    customPayload = {
+      name: "Aarav Sharma",
+      phone: "+919876543210",
+      email: "aarav.sharma@enterprise.in",
+      company: "Apex Solutions India",
+      city: "Mumbai",
+      message: "Interested in the enterprise product demonstration.",
+      source: connection.name
+    };
+  }
 
   const result = await ingestLead({
     connectionId: connection.id,
@@ -157,7 +180,7 @@ router.post("/connections/:id/test", async (req, res) => {
 // ==============================================================================
 // 5. DISCONNECT CONNECTION
 // ==============================================================================
-router.post("/connections/:id/disconnect", requireOrgAdmin, (req, res) => {
+router.post("/connections/:id/disconnect", requireOrgAdmin, validateIdParams(["id"]), (req, res) => {
   const { id } = req.params;
   const orgId = req.auth.organizationId;
   const existing = store.getConnection(id, orgId);
@@ -173,12 +196,12 @@ router.post("/connections/:id/disconnect", requireOrgAdmin, (req, res) => {
 // ==============================================================================
 // 6. GET RECENT INBOUND EVENTS (AUDIT LOG - LAST 100)
 // ==============================================================================
-router.get("/events", (req, res) => {
-  const { connection_id, limit } = req.query;
+router.get("/events", validateQuery(eventsQuerySchema), (req, res) => {
+  const { connection_id, limit } = req.validatedQuery;
   const orgId = req.auth.organizationId;
-  const events = store.getEvents(connection_id || null, parseInt(limit) || 500)
+  const events = store.getEvents(connection_id || null, limit || 500)
     .filter(e => (e.org_id || e.organization_id || "default_tenant") === orgId)
-    .slice(0, parseInt(limit) || 100);
+    .slice(0, limit || 100);
   res.json({
     success: true,
     count: events.length,
@@ -189,7 +212,7 @@ router.get("/events", (req, res) => {
 // ==============================================================================
 // 7. RETRY INBOUND EVENT (ONE-CLICK RETRY ACTION)
 // ==============================================================================
-router.post("/events/:id/retry", requireOrgAdmin, async (req, res) => {
+router.post("/events/:id/retry", requireOrgAdmin, validateIdParams(["id"]), async (req, res) => {
   const { id } = req.params;
   const orgId = req.auth.organizationId;
   const event = store.getEvent(id);
@@ -219,12 +242,17 @@ router.post("/events/:id/retry", requireOrgAdmin, async (req, res) => {
 // 8. CSV IMPORT: PREVIEW, IMPORT WITH DEDUPE REPORT & UNDO
 // ==============================================================================
 router.post("/csv/preview", (req, res) => {
-  const { rows = [] } = req.body;
-  if (!rows || rows.length === 0) {
-    return res.status(400).json({ success: false, error: "No CSV rows received" });
+  const { rows = [], filename, mimeType, sizeBytes } = req.body || {};
+  const fileCheck = validateCsvFilePayload({ filename, mimeType, sizeBytes });
+  if (!fileCheck.ok) {
+    return res.status(400).json({ success: false, ...fileCheck });
+  }
+  const checked = validateCsvRowsStrict(rows);
+  if (!checked.ok) {
+    return res.status(400).json({ success: false, error: checked.error, field: checked.field, rule: checked.rule, row: checked.row });
   }
 
-  const sample = rows[0] || {};
+  const sample = checked.rows[0] || {};
   const columns = Object.keys(sample);
 
   const detected = {};
@@ -239,17 +267,22 @@ router.post("/csv/preview", (req, res) => {
 
   res.json({
     success: true,
-    totalRows: rows.length,
+    totalRows: checked.rows.length,
     columns,
     detectedMappings: detected,
-    previewRows: rows.slice(0, 5)
+    previewRows: checked.rows.slice(0, 5)
   });
 });
 
 router.post("/csv/import", requireOrgAdmin, async (req, res) => {
-  const { rows = [], dedupeAction = "skip" } = req.body;
-  if (!Array.isArray(rows) || rows.length === 0) {
-    return res.status(400).json({ success: false, error: "No CSV rows received" });
+  const { rows = [], dedupeAction = "skip", filename, mimeType, sizeBytes } = req.body || {};
+  const fileCheck = validateCsvFilePayload({ filename, mimeType, sizeBytes });
+  if (!fileCheck.ok) {
+    return res.status(400).json({ success: false, ...fileCheck });
+  }
+  const checked = validateCsvRowsStrict(rows);
+  if (!checked.ok) {
+    return res.status(400).json({ success: false, error: checked.error, field: checked.field, rule: checked.rule, row: checked.row });
   }
   const orgId = req.auth.organizationId;
   const batchId = `batch_${Date.now()}`;
@@ -257,10 +290,10 @@ router.post("/csv/import", requireOrgAdmin, async (req, res) => {
   let skippedCount = 0;
   let createdCount = 0;
 
-  for (const row of rows) {
+  for (const row of checked.rows) {
     const result = await ingestLead({
       connectionId: "conn_csv_import",
-      source: "CSV / Excel Import",
+      source: "CSV Import",
       payload: row,
       options: {
         orgId,
@@ -281,14 +314,14 @@ router.post("/csv/import", requireOrgAdmin, async (req, res) => {
   res.json({
     success: true,
     batchId,
-    totalProcessed: rows.length,
+    totalProcessed: checked.rows.length,
     createdCount,
     skippedCount,
     message: `Import complete. ${createdCount} leads created, ${skippedCount} duplicate leads handled.`
   });
 });
 
-router.post("/csv/undo/:batch_id", requireOrgAdmin, async (req, res) => {
+router.post("/csv/undo/:batch_id", requireOrgAdmin, validateIdParams(["batch_id"]), async (req, res) => {
   const { batch_id } = req.params;
   const orgId = req.auth.organizationId;
   const entry = csvImportBatches.get(batch_id);

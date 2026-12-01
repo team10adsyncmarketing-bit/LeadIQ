@@ -10,8 +10,15 @@ import { handleLinkedInWebhook } from "../integrations/adapters/linkedIn.js";
 import { handleBatchLeadImport } from "../integrations/adapters/csvImport.js";
 import { broadcastEvent } from "../services/socketService.js";
 import { logActivity } from "../services/activityLogger.js";
-import { z } from "zod";
-import { urlSchema } from "../utils/validation.js";
+import {
+  integrationConfigSchema,
+  logsQuerySchema,
+  publicLeadSchema,
+  validateBody,
+  validateQuery,
+  validateCsvRowsStrict,
+  validateCsvFilePayload
+} from "../utils/validation.js";
 
 const router = express.Router();
 
@@ -39,18 +46,6 @@ function sanitizeSettings(settings = {}) {
   }
   return safe;
 }
-
-const updateConfigSchema = z.object({
-  appPublicUrl: urlSchema.optional().or(z.literal("")),
-  metaVerifyToken: z.string().trim().max(200).optional(),
-  whatsAppVerifyToken: z.string().trim().max(200).optional(),
-  metaAppSecret: z.string().trim().max(200).optional(),
-  metaAccessToken: z.string().trim().max(500).optional(),
-  whatsAppAccessToken: z.string().trim().max(500).optional(),
-  googleAdsKey: z.string().trim().max(200).optional(),
-  linkedInClientSecret: z.string().trim().max(200).optional(),
-  linkedInAccessToken: z.string().trim().max(500).optional()
-});
 
 /**
  * Helper to compute the live public base URL
@@ -186,15 +181,8 @@ function submitLeadFlowInquiry(e) {
   });
 });
 
-router.post("/config", requireAuth, requireOrgAdmin, (req, res) => {
-  const parsed = updateConfigSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    return res.status(400).json({
-      success: false,
-      error: parsed.error.issues[0]?.message || "Invalid configuration payload"
-    });
-  }
-  const updated = store.updateSettings(parsed.data);
+router.post("/config", requireAuth, requireOrgAdmin, validateBody(integrationConfigSchema), (req, res) => {
+  const updated = store.updateSettings(req.validatedBody);
   logActivity({
     organizationId: req.auth.organizationId,
     leadId: null,
@@ -213,8 +201,8 @@ router.post("/config", requireAuth, requireOrgAdmin, (req, res) => {
 // ==============================================================================
 // 3. INGESTION LOGS & AUDIT TRAIL
 // ==============================================================================
-router.get("/logs", requireAuth, (req, res) => {
-  const { provider, status, limit } = req.query;
+router.get("/logs", requireAuth, validateQuery(logsQuerySchema), (req, res) => {
+  const { provider, status, limit } = req.validatedQuery;
   const logs = store.getIngestionLogs(Number(limit) || 100, { provider, status });
   res.json({ success: true, data: logs });
 });
@@ -269,13 +257,13 @@ router.post("/google-ads", async (req, res) => {
 // ==============================================================================
 // 6. WEBSITE & LANDING PAGE INGESTION
 // ==============================================================================
-router.post("/website-lead", async (req, res) => {
+router.post("/website-lead", validateBody(publicLeadSchema), async (req, res) => {
   try {
-    const outcome = await handleWebsiteLead(req.body, req.headers);
+    const outcome = await handleWebsiteLead(req.validatedBody, req.headers);
     return res.status(200).json(outcome);
   } catch (err) {
     console.error("[Website Lead Error]:", err.message);
-    return res.status(400).json({ success: false, error: err.message });
+    return res.status(400).json({ success: false, field: "body", rule: "website_lead", error: err.message });
   }
 });
 
@@ -329,18 +317,23 @@ router.post("/linkedin/webhook", async (req, res) => {
 // ==============================================================================
 router.post("/csv/import", requireAuth, requireOrgAdmin, async (req, res) => {
   try {
-    const { rows, defaultSource, defaultCampaign } = req.body;
-    if (!Array.isArray(rows) || rows.length === 0) {
-      return res.status(400).json({ success: false, error: "Missing or empty rows array" });
+    const { rows, defaultSource, defaultCampaign, filename, mimeType, sizeBytes } = req.body || {};
+    const fileCheck = validateCsvFilePayload({ filename, mimeType, sizeBytes });
+    if (!fileCheck.ok) {
+      return res.status(400).json({ success: false, ...fileCheck });
     }
-    const outcome = await handleBatchLeadImport(rows, {
+    const checked = validateCsvRowsStrict(rows);
+    if (!checked.ok) {
+      return res.status(400).json({ success: false, error: checked.error, field: checked.field, rule: checked.rule, row: checked.row });
+    }
+    const outcome = await handleBatchLeadImport(checked.rows, {
       defaultSource,
       defaultCampaign,
       organizationId: req.auth.organizationId
     });
     return res.status(200).json({ success: true, ...outcome });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(400).json({ success: false, error: err.message });
   }
 });
 
@@ -376,13 +369,12 @@ router.post("/test/:provider", requireAuth, requireOrgAdmin, async (req, res) =>
 
     if (provider === "website") {
       outcome = await handleWebsiteLead({
-        name: `Valeria Rossi (Test Lead ${randomId})`,
+        name: `Valeria Rossi Test ${randomId}`,
         email: `valeria.${randomId}@biotechinnovation.it`,
-        phone: "+39 02 8765 4321",
+        phone: "+390287654321",
         company: "Milano BioPharmaceuticals",
-        jobTitle: "VP Business Development",
         message: "Requesting a live demonstration of LeadFlow enterprise tier.",
-        campaign: "Website_Hero_CTA_Demo",
+        source: "Website",
         isTest: true
       });
     } else if (provider === "meta" || provider === "facebook" || provider === "instagram") {
@@ -400,10 +392,10 @@ router.post("/test/:provider", requireAuth, requireOrgAdmin, async (req, res) =>
               form_id: "form_meta_enterprise_v2",
               page_id: "page_global_hq",
               platform: isIG ? "instagram" : "facebook",
-              name: isIG ? `Pooja Deshmukh (Instagram Ad ${randomId})` : `Vikram Singhania (FB Lead Ad ${randomId})`,
+              name: isIG ? `Pooja Deshmukh IG ${randomId}` : `Vikram Singhania FB ${randomId}`,
               email: `social.prospect.${randomId}@apexventures.in`,
-              phone: "+91 98201 12345",
-              company: isIG ? "Deshmukh Design & Media Pune" : "Singhania Logistics Delhi",
+              phone: "+919820112345",
+              company: isIG ? "Deshmukh Design Pune" : "Singhania Logistics Delhi",
               city: isIG ? "Pune" : "Delhi",
               is_test: true
             }
@@ -418,30 +410,30 @@ router.post("/test/:provider", requireAuth, requireOrgAdmin, async (req, res) =>
         form_id: 104492,
         is_test: true,
         user_column_data: [
-          { column_id: "FULL_NAME", string_value: `Dr. Ananya Iyer (Test ${randomId})` },
+          { column_id: "FULL_NAME", string_value: `Ananya Iyer Test ${randomId}` },
           { column_id: "EMAIL", string_value: `ananya.${randomId}@iyertech.in` },
-          { column_id: "PHONE_NUMBER", string_value: "+91 98110 54321" },
+          { column_id: "PHONE_NUMBER", string_value: "+919811054321" },
           { column_id: "COMPANY_NAME", string_value: "Iyer Biotech Bengaluru" },
           { column_id: "JOB_TITLE", string_value: "Director of Operations" }
         ]
       });
     } else if (provider === "whatsapp") {
       outcome = await handleWhatsAppWebhook({
-        phone: `+91 98${Math.floor(10000000 + Math.random() * 90000000)}`,
-        name: `Rajesh Patel (WhatsApp Inquiry ${randomId})`,
+        phone: `+9198${Math.floor(10000000 + Math.random() * 90000000)}`,
+        name: `Rajesh Patel WA ${randomId}`,
         email: `rajesh.${randomId}@pateltextiles.in`,
-        company: "Patel Textiles & Exports Ahmedabad",
+        company: "Patel Textiles Ahmedabad",
         city: "Ahmedabad",
-        message: "Namaste! We saw your Click-to-Chat ad and want to discuss bulk pricing and demo for our team.",
+        message: "Namaste. We saw your Click to Chat ad and want to discuss bulk pricing and demo for our team.",
         campaign: "WhatsApp_Click_To_Chat_High_Intent",
         is_test: true
       });
     } else if (provider === "linkedIn") {
       outcome = await handleLinkedInWebhook({
         form_response_id: `li_resp_${Date.now()}_${randomId}`,
-        name: `Rohan Mehra (LinkedIn Lead ${randomId})`,
+        name: `Rohan Mehra LI ${randomId}`,
         email: `rohan.${randomId}@mehraadvisory.in`,
-        phone: "+91 99002 67890",
+        phone: "+919900267890",
         company: "Mehra Advisory Partners Mumbai",
         title: "Managing Director",
         campaign_name: "LinkedIn_Sponsored_Content_India_CXOs",

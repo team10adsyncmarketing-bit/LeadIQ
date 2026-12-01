@@ -3,13 +3,13 @@ import { store } from "../store/index.js";
 import { ingestLead } from "../services/leadIngestionPipeline.js";
 import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
 import { dbUpsertApiKey } from "../db/repository.js";
-import { publicLeadSchema, safeNameSchema } from "../utils/validation.js";
+import { publicLeadSchema, safeNameSchema, validateBody, validateIdParams } from "../utils/validation.js";
 import { z } from "zod";
 
 const router = express.Router();
 const createApiKeySchema = z.object({
   name: safeNameSchema.optional().default("Production API Key")
-});
+}).strict();
 
 /**
  * API Key Authentication Middleware for /api/v1 routes
@@ -48,19 +48,13 @@ async function requireApiKey(req, res, next) {
 // ==============================================================================
 // 1. INBOUND LEAD REST API: POST /api/v1/leads
 // ==============================================================================
-router.post("/leads", requireApiKey, async (req, res) => {
-  const parsed = publicLeadSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
+router.post("/leads", requireApiKey, validateBody(publicLeadSchema), async (req, res) => {
+  const body = req.validatedBody;
+  if (!body.name && !body.full_name && !body.fullName && !body.first_name && !body.last_name && !body.email && !body.email_address && !body.phone && !body.phone_number && !body.mobile && !body.tel) {
     return res.status(400).json({
       success: false,
-      error: parsed.error.issues[0]?.message || "Validation failed"
-    });
-  }
-
-  const body = parsed.data;
-  if (!body.name && !body.full_name && !body.fullName && !body.email && !body.phone) {
-    return res.status(400).json({
-      success: false,
+      field: "body",
+      rule: "required_contact",
       error: "Validation failed: At least one contact attribute (name, email, or phone) must be provided."
     });
   }
@@ -68,7 +62,7 @@ router.post("/leads", requireApiKey, async (req, res) => {
   const orgId = req.apiKey.organization_id || req.apiKey.org_id || "default_tenant";
   const result = await ingestLead({
     connectionId: "conn_zapier",
-    source: body.source || "REST API / Zapier",
+    source: body.source || "REST API",
     payload: body,
     headers: req.headers,
     options: {
@@ -93,17 +87,10 @@ router.get("/api-keys", requireAuth, requireOrgAdmin, (req, res) => {
   });
 });
 
-router.post("/api-keys", requireAuth, requireOrgAdmin, async (req, res) => {
-  const parsed = createApiKeySchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    return res.status(400).json({
-      success: false,
-      error: parsed.error.issues[0]?.message || "Invalid API key name"
-    });
-  }
+router.post("/api-keys", requireAuth, requireOrgAdmin, validateBody(createApiKeySchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const created = await store.createApiKey({
-    name: parsed.data.name,
+    name: req.validatedBody.name,
     createdBy: req.auth.userId,
     orgId,
     organizationId: orgId
@@ -121,7 +108,7 @@ router.post("/api-keys", requireAuth, requireOrgAdmin, async (req, res) => {
   });
 });
 
-router.delete("/api-keys/:id", requireAuth, requireOrgAdmin, async (req, res) => {
+router.delete("/api-keys/:id", requireAuth, requireOrgAdmin, validateIdParams(["id"]), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { id } = req.params;
   const revoked = store.revokeApiKey(id, orgId);

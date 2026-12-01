@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "../components/SafeInput";
 
 const PROVIDER_ICONS = {
   meta: { icon: Share2, color: "#3b82f6", bg: "rgba(59, 130, 246, 0.14)" },
@@ -652,7 +653,7 @@ export default function SocialIntegrationsView() {
               <div className="card" style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 <div style={{ fontWeight: 700, fontSize: "14px" }}>Your Organization Website Endpoint</div>
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <input className="form-input" readOnly value={managedCard.websiteEndpoint || ""} style={{ fontSize: "12px" }} />
+                  <SafeInput policyType="url" className="form-input" readOnly value={managedCard.websiteEndpoint || ""} style={{ fontSize: "12px" }} />
                   <button className="btn btn-secondary" onClick={() => copyText("webUrl", managedCard.websiteEndpoint)}>
                     {copiedKey === "webUrl" ? <Check size={14} /> : <Copy size={14} />}
                   </button>
@@ -739,11 +740,11 @@ export default function SocialIntegrationsView() {
                 <p style={{ margin: 0, fontSize: "12px", color: "var(--text-muted)" }}>
                   Found in your Exotel Dashboard → Settings → API Settings. Credentials are verified before saving and encrypted at rest.
                 </p>
-                <input className="form-input" placeholder="Exotel API Key" value={exotelForm.apiKey} onChange={e => setExotelForm({ ...exotelForm, apiKey: e.target.value })} />
-                <input className="form-input" type="password" placeholder="Exotel API Token" value={exotelForm.apiToken} onChange={e => setExotelForm({ ...exotelForm, apiToken: e.target.value })} />
-                <input className="form-input" placeholder="Account SID" value={exotelForm.accountSid} onChange={e => setExotelForm({ ...exotelForm, accountSid: e.target.value })} />
-                <input className="form-input" placeholder="Subdomain (e.g. api.exotel.com)" value={exotelForm.subdomain} onChange={e => setExotelForm({ ...exotelForm, subdomain: e.target.value })} />
-                <input className="form-input" placeholder="Virtual ExoPhone Number (e.g. 08012345678)" value={exotelForm.virtualNumber} onChange={e => setExotelForm({ ...exotelForm, virtualNumber: e.target.value })} />
+                <SafeInput policyType="token" className="form-input" placeholder="Exotel API Key" value={exotelForm.apiKey} onChange={e => setExotelForm({ ...exotelForm, apiKey: e.target.value })} />
+                <SafeInput policyType="token" className="form-input" type="password" placeholder="Exotel API Token" value={exotelForm.apiToken} onChange={e => setExotelForm({ ...exotelForm, apiToken: e.target.value })} />
+                <SafeInput policyType="token" className="form-input" placeholder="Account SID" value={exotelForm.accountSid} onChange={e => setExotelForm({ ...exotelForm, accountSid: e.target.value })} />
+                <SafeInput policyType="token" className="form-input" placeholder="Subdomain (e.g. api.exotel.com)" value={exotelForm.subdomain} onChange={e => setExotelForm({ ...exotelForm, subdomain: e.target.value })} />
+                <SafeInput policyType="phone" className="form-input" type="tel" placeholder="Virtual ExoPhone Number (e.g. 08012345678)" value={exotelForm.virtualNumber} onChange={e => setExotelForm({ ...exotelForm, virtualNumber: e.target.value })} />
                 {isAdmin && (
                   <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
                     <button className="btn btn-secondary" disabled={testingExotel} onClick={() => handleExotelAction("test")}>
@@ -762,7 +763,7 @@ export default function SocialIntegrationsView() {
                 <div style={{ fontWeight: 700, fontSize: "14px" }}>Connected Facebook Pages & Forms</div>
                 {managedCard.integration.config.availablePages.map(page => (
                   <label key={page.id} style={{ display: "flex", alignItems: "flex-start", gap: "10px", fontSize: "13px", cursor: "pointer" }}>
-                    <input
+                    <SafeInput
                       type="checkbox"
                       checked={selectedPageIds.includes(page.id)}
                       onChange={(e) => {
@@ -789,13 +790,13 @@ export default function SocialIntegrationsView() {
               <div className="card" style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div style={{ fontWeight: 700, fontSize: "14px" }}>Google Ads Lead Form Webhook</div>
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <input className="form-input" readOnly value={managedCard.googleAdsWebhookUrl || ""} style={{ fontSize: "12px" }} />
+                  <SafeInput policyType="url" className="form-input" readOnly value={managedCard.googleAdsWebhookUrl || ""} style={{ fontSize: "12px" }} />
                   <button className="btn btn-secondary" onClick={() => copyText("gadsUrl", managedCard.googleAdsWebhookUrl)}>
                     {copiedKey === "gadsUrl" ? <Check size={14} /> : <Copy size={14} />}
                   </button>
                 </div>
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <input className="form-input" readOnly value={managedCard.googleAdsWebhookKey || ""} style={{ fontSize: "12px" }} />
+                  <SafeInput policyType="token" className="form-input" readOnly value={managedCard.googleAdsWebhookKey || ""} style={{ fontSize: "12px" }} />
                   <button className="btn btn-secondary" onClick={() => copyText("gadsKey", managedCard.googleAdsWebhookKey)}>
                     {copiedKey === "gadsKey" ? <Check size={14} /> : <Copy size={14} />}
                   </button>
@@ -805,7 +806,7 @@ export default function SocialIntegrationsView() {
                     <div style={{ fontWeight: 600, fontSize: "13px", marginTop: "6px" }}>Customer Accounts</div>
                     {managedCard.integration.config.availableCustomers.map(c => (
                       <label key={c.id} style={{ display: "flex", gap: "8px", fontSize: "13px" }}>
-                        <input
+                        <SafeInput
                           type="checkbox"
                           checked={selectedCustomerIds.includes(c.id)}
                           onChange={e => setSelectedCustomerIds(prev => e.target.checked ? [...prev, c.id] : prev.filter(x => x !== c.id))}
@@ -828,7 +829,7 @@ export default function SocialIntegrationsView() {
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                 </select>
-                <input className="form-input" placeholder="Sheet Tab Name (e.g. Sheet1)" value={selectedSheetName} onChange={e => setSelectedSheetName(e.target.value)} />
+                <SafeInput policyType="label" className="form-input" placeholder="Sheet Tab Name (e.g. Sheet1)" value={selectedSheetName} onChange={e => setSelectedSheetName(e.target.value)} />
                 {isAdmin && <button className="btn btn-primary" onClick={handleSaveGoogleSheet}>Save Spreadsheet</button>}
               </div>
             )}

@@ -232,22 +232,45 @@ try {
     });
     assert.equal(badOrigin.status, 403);
 
-    // XSS script stripped from notes & text fields; Security headers present
-    const leadRes = await invokeApp("POST", "/api/leads", {
+    // Strict allow-list REJECTS HTML/XSS/SQLi payloads with HTTP 400 { error, field, rule }; security headers present
+    const xssCompanyRes = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
       body: {
         name: "QA HTML Probe",
         company: "<script>alert(1)</script>SafeCo",
+        phone: "+919876500004"
+      }
+    });
+    assert.equal(xssCompanyRes.status, 400);
+    assert.equal(xssCompanyRes.headers["x-content-type-options"], "nosniff");
+    assert.equal(xssCompanyRes.headers["x-frame-options"], "DENY");
+    const xssErr = await xssCompanyRes.json();
+    assert.ok(xssErr.error && xssErr.field && xssErr.rule);
+
+    const sqliNoteRes = await invokeApp("POST", "/api/leads", {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: {
+        name: "QA Valid Lead",
+        company: "SafeCo",
         phone: "+919876500004",
         notes: "<b>test</b> Hello ' OR '1'='1"
       }
     });
-    assert.equal(leadRes.status, 201);
-    assert.equal(leadRes.headers["x-content-type-options"], "nosniff");
-    assert.equal(leadRes.headers["x-frame-options"], "DENY");
-    const leadData = (await leadRes.json()).data;
-    assert.equal(leadData.company, "SafeCo");
-    assert.equal(leadData.notes?.[0]?.text || leadData.notes || "", "test Hello ' OR '1'='1");
+    assert.equal(sqliNoteRes.status, 400);
+    const sqliErr = await sqliNoteRes.json();
+    assert.ok(sqliErr.error && sqliErr.field && sqliErr.rule);
+
+    const validLeadRes = await invokeApp("POST", "/api/leads", {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: {
+        name: "QA Valid Lead",
+        company: "SafeCo",
+        phone: "+919876500004",
+        notes: "Safe alphanumeric note."
+      }
+    });
+    assert.equal(validLeadRes.status, 201);
+    const leadData = (await validLeadRes.json()).data;
 
     // Clean up probe lead
     await invokeApp("DELETE", `/api/leads/${leadData.id}`, { headers: { Authorization: `Bearer ${tokenA}` } });
@@ -342,7 +365,7 @@ try {
     // Follow-up create & complete
     const fu = await (await invokeApp("POST", `/api/leads/${leadId}/followup`, {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { scheduledDate: "2026-12-10", scheduledTime: "10:30", type: "Callback", notes: "QA follow-up" }
+      body: { scheduledDate: "2026-12-10", scheduledTime: "10:30", type: "Callback", notes: "QA followup note" }
     })).json();
     const fuPatch = await invokeApp("PATCH", `/api/follow-ups/${fu.data.id}`, {
       headers: { Authorization: `Bearer ${tokenA}` },

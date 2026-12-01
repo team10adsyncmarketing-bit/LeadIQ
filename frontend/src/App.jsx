@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { SocketProvider, useSocket } from "./context/SocketContext";
+import { SAFE_ID_REGEX } from "../../shared/inputPolicy.js";
 
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
@@ -41,7 +42,14 @@ function MainApp() {
   // Modals & Drawer State
   const [selectedLeadId, setSelectedLeadId] = useState(() => {
     const path = window.location.pathname;
-    if (path.startsWith("/leads/")) return decodeURIComponent(path.slice("/leads/".length)) || null;
+    if (path.startsWith("/leads/")) {
+      try {
+        const raw = decodeURIComponent(path.slice("/leads/".length)).trim();
+        return SAFE_ID_REGEX.test(raw) ? raw : null;
+      } catch {
+        return null;
+      }
+    }
     return null;
   });
   const [callLead, setCallLead] = useState(null);

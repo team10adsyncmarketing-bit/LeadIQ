@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { History, Search, Filter, Phone, CheckCircle2, MessageSquare, Calendar, User, Sparkles, FileText } from "lucide-react";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "../components/SafeInput";
 
 export default function ActivitiesAuditView({ onSelectLead }) {
   const { socket } = useSocket();
@@ -81,8 +82,9 @@ export default function ActivitiesAuditView({ onSelectLead }) {
         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
           <div style={{ position: "relative" }}>
             <Search size={15} color="var(--text-dim)" style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)" }} />
-            <input
-              type="text"
+            <SafeInput
+              policyType="search"
+              type="search"
               className="form-input"
               placeholder="Search audit trail..."
               value={search}
@@ -114,19 +116,19 @@ export default function ActivitiesAuditView({ onSelectLead }) {
         <div className="activity-feed-list">
           {filtered.length > 0 ? (
             filtered.map(act => (
-              <div 
-                key={act.id} 
+              <div
+                key={act.id}
                 className="activity-item"
                 style={{ cursor: act.leadId ? "pointer" : "default" }}
                 onClick={() => act.leadId && onSelectLead(act.leadId)}
               >
                 <div className="activity-icon-badge" style={{
                   background: act.badgeColor === "success" ? "rgba(16, 185, 129, 0.15)" :
-                             act.badgeColor === "warning" ? "rgba(245, 158, 11, 0.15)" :
-                             act.badgeColor === "info" ? "rgba(6, 182, 212, 0.15)" : "rgba(99, 102, 241, 0.15)",
+                    act.badgeColor === "warning" ? "rgba(245, 158, 11, 0.15)" :
+                      act.badgeColor === "info" ? "rgba(6, 182, 212, 0.15)" : "rgba(99, 102, 241, 0.15)",
                   color: act.badgeColor === "success" ? "#34d399" :
-                         act.badgeColor === "warning" ? "#fbbf24" :
-                         act.badgeColor === "info" ? "#38bdf8" : "#818cf8",
+                    act.badgeColor === "warning" ? "#fbbf24" :
+                      act.badgeColor === "info" ? "#38bdf8" : "#818cf8",
                   width: "38px",
                   height: "38px"
                 }}>

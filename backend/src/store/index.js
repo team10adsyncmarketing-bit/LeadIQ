@@ -304,7 +304,7 @@ class PersistentDataStore {
         role: "Admin",
         title: "Head of Sales Operations",
         avatar: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80",
-        phone: "+91 98201 12345",
+        phone: "+919820112345",
         team: "Executive Leadership",
         status: "active"
       },
@@ -315,7 +315,7 @@ class PersistentDataStore {
         role: "Team Leader",
         title: "Sales Team Leader",
         avatar: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80",
-        phone: "+91 98112 34567",
+        phone: "+919811234567",
         team: "India Inbound Sales Squad",
         status: "active"
       },
@@ -326,7 +326,7 @@ class PersistentDataStore {
         role: "Sales Executive",
         title: "Senior Sales Executive",
         avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80",
-        phone: "+91 98450 98765",
+        phone: "+919845098765",
         team: "India Inbound Sales Squad",
         status: "active",
         capacity: 25,
@@ -343,7 +343,7 @@ class PersistentDataStore {
         role: "Sales Executive",
         title: "Inbound Lead Specialist",
         avatar: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150&auto=format&fit=crop&q=80",
-        phone: "+91 98765 43210",
+        phone: "+919876543210",
         team: "India Inbound Sales Squad",
         status: "active",
         capacity: 25,
@@ -361,7 +361,7 @@ class PersistentDataStore {
         teamLeader: "usr_tl_1",
         leaderName: "Rajesh Nair",
         members: ["usr_rep_1", "usr_rep_2"],
-        region: "India (Pan-India)",
+        region: "India Pan India",
         targetRevenue: 2500000,
         currentRevenue: 0
       }
@@ -784,7 +784,7 @@ class PersistentDataStore {
       email: data.email ? data.email.trim().toLowerCase() : "",
       phone: data.phone ? data.phone.trim() : "",
       phoneE164: data.phoneE164 || (data.phone ? data.phone.trim() : ""),
-      company: data.company || "Individual / Self",
+      company: data.company || "Individual",
       job_title: data.job_title || data.jobTitle || "",
       website: data.website || "",
       message: data.message || "",

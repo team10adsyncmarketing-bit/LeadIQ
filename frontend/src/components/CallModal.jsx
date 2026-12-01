@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "./SafeInput";
 
 export default function CallModal({ lead, onClose, onCallLogged }) {
   const { currentUser } = useAuth();
@@ -252,11 +253,13 @@ export default function CallModal({ lead, onClose, onCallLogged }) {
 
           <div style={{ marginBottom: "18px" }}>
             <label className="form-label">Discussion Notes & Next Actions</label>
-            <textarea
+            <SafeInput
+              as="textarea"
+              policyType="note"
               id="call-notes-textarea"
               className="form-textarea"
               rows={3}
-              placeholder="E.g., Client requested updated pricing table, scheduled follow-up for Tuesday at 2 PM..."
+              placeholder="E.g. Client requested updated pricing table, scheduled follow up..."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
             />

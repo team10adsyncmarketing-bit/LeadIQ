@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "./SafeInput";
 
 export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onLeadUpdated }) {
   const { users, currentUser } = useAuth();
@@ -739,7 +740,9 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
               <form onSubmit={handleAddNote} style={{ marginBottom: "24px" }}>
                 <label className="form-label">Add Internal Sales Memo</label>
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <textarea
+                  <SafeInput
+                    as="textarea"
+                    policyType="note"
                     id="drawer-add-note-input"
                     className="form-textarea"
                     rows={2}
@@ -809,8 +812,9 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "14px" }}>
                 <div>
                   <label className="form-label">Scheduled Date</label>
-                  <input
+                  <SafeInput
                     type="date"
+                    policyType="date"
                     className="form-input"
                     value={followUpDate}
                     onChange={(e) => setFollowUpDate(e.target.value)}
@@ -819,8 +823,9 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
                 </div>
                 <div>
                   <label className="form-label">Time</label>
-                  <input
+                  <SafeInput
                     type="time"
+                    policyType="time"
                     className="form-input"
                     value={followUpTime}
                     onChange={(e) => setFollowUpTime(e.target.value)}
@@ -831,10 +836,12 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
 
               <div style={{ marginBottom: "18px" }}>
                 <label className="form-label">Reminder Objective / Agenda</label>
-                <textarea
+                <SafeInput
+                  as="textarea"
+                  policyType="note"
                   className="form-textarea"
                   rows={3}
-                  placeholder="E.g., Review contract terms with legal representative..."
+                  placeholder="E.g. Review contract terms with legal representative..."
                   value={followUpNotes}
                   onChange={(e) => setFollowUpNotes(e.target.value)}
                 />
@@ -947,7 +954,9 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
                       ))}
                     </select>
                   ) : (
-                    <input
+                    <SafeInput
+                      policyType="label"
+                      type="text"
                       className="form-input"
                       placeholder="Approved template name (e.g. hello_world)"
                       value={waSelectedTemplate}
@@ -955,7 +964,9 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
                     />
                   )
                 ) : (
-                  <textarea
+                  <SafeInput
+                    as="textarea"
+                    policyType="note"
                     className="form-textarea"
                     rows={3}
                     placeholder="Type a WhatsApp reply..."

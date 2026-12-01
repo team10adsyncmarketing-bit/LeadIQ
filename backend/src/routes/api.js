@@ -5,6 +5,8 @@ import { requireAuth, requireOrgAdmin, rejectViewerWrites, isFieldAgentRole } fr
 import { hashPassword } from "../utils/crypto.js";
 import {
   validateBody,
+  validateQuery,
+  validateIdParams,
   escapeCsvCell,
   stripCrLf,
   createUserSchema,
@@ -20,7 +22,13 @@ import {
   callLogSchema,
   noteSchema,
   followUpSchema,
-  updateFollowUpSchema
+  updateFollowUpSchema,
+  leadsQuerySchema,
+  dialSchema,
+  notificationsReadAllSchema,
+  assignmentRulesSchema,
+  dateRangeQuerySchema,
+  eventsQuerySchema
 } from "../utils/validation.js";
 import {
   dbCreateLeadWithActivity,
@@ -92,7 +100,7 @@ router.get("/users", (req, res) => {
   res.json({ success: true, data: enrichedUsers });
 });
 
-router.get("/users/:id", (req, res) => {
+router.get("/users/:id", validateIdParams(["id"]), (req, res) => {
   const orgId = req.auth.organizationId;
   const user = store.getUserById(req.params.id, orgId);
   if (!user) return res.status(404).json({ success: false, error: "User not found" });
@@ -129,7 +137,7 @@ router.post("/users", requireOrgAdmin, validateBody(createUserSchema), async (re
   res.status(201).json({ success: true, data: newUser });
 });
 
-router.put("/users/:id", requireOrgAdmin, validateBody(updateUserSchema), async (req, res) => {
+router.put("/users/:id", requireOrgAdmin, validateIdParams(["id"]), validateBody(updateUserSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const existing = store.getUserById(req.params.id, orgId);
   if (!existing) return res.status(404).json({ success: false, error: "User not found" });
@@ -139,7 +147,7 @@ router.put("/users/:id", requireOrgAdmin, validateBody(updateUserSchema), async 
   res.json({ success: true, data: updated });
 });
 
-router.delete("/users/:id", requireOrgAdmin, async (req, res) => {
+router.delete("/users/:id", requireOrgAdmin, validateIdParams(["id"]), async (req, res) => {
   const orgId = req.auth.organizationId;
   const existing = store.getUserById(req.params.id, orgId);
   if (!existing) return res.status(404).json({ success: false, error: "User not found" });
@@ -200,7 +208,7 @@ router.post("/teams", requireOrgAdmin, validateBody(createTeamSchema), async (re
   res.status(201).json({ success: true, data: newTeam });
 });
 
-router.put("/teams/:id", requireOrgAdmin, validateBody(updateTeamSchema), async (req, res) => {
+router.put("/teams/:id", requireOrgAdmin, validateIdParams(["id"]), validateBody(updateTeamSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const existing = store.getTeamById(req.params.id, orgId);
   if (!existing) return res.status(404).json({ success: false, error: "Team not found" });
@@ -211,7 +219,7 @@ router.put("/teams/:id", requireOrgAdmin, validateBody(updateTeamSchema), async 
   res.json({ success: true, data: updated });
 });
 
-router.delete("/teams/:id", requireOrgAdmin, async (req, res) => {
+router.delete("/teams/:id", requireOrgAdmin, validateIdParams(["id"]), async (req, res) => {
   const orgId = req.auth.organizationId;
   const existing = store.getTeamById(req.params.id, orgId);
   if (!existing) return res.status(404).json({ success: false, error: "Team not found" });
@@ -224,8 +232,8 @@ router.delete("/teams/:id", requireOrgAdmin, async (req, res) => {
 // ============================================================================
 // Module 4: Lead Management & Export (Strictly Org-Scoped + Transactional)
 // ============================================================================
-router.get("/leads", (req, res) => {
-  const { status, priority, source, sourceProvider, campaignId, assignedTo, search, sortBy, sortDir, page, limit } = req.query;
+router.get("/leads", validateQuery(leadsQuerySchema), (req, res) => {
+  const { status, priority, source, sourceProvider, campaignId, assignedTo, search, sortBy, sortDir, page, limit } = req.validatedQuery;
   const orgId = req.auth.organizationId;
   const all = scopedOrgLeads(req, orgId, {
     status,
@@ -287,7 +295,7 @@ router.get("/leads/export", (req, res) => {
   res.status(200).send(headers + rows);
 });
 
-router.get("/leads/:id", (req, res) => {
+router.get("/leads/:id", validateIdParams(["id"]), (req, res) => {
   const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
@@ -455,8 +463,8 @@ async function handleLeadPartialUpdate(req, res) {
   return res.json({ success: true, data: updated });
 }
 
-router.put("/leads/:id", validateBody(updateLeadSchema), handleLeadPartialUpdate);
-router.patch("/leads/:id", validateBody(updateLeadSchema), handleLeadPartialUpdate);
+router.put("/leads/:id", validateIdParams(["id"]), validateBody(updateLeadSchema), handleLeadPartialUpdate);
+router.patch("/leads/:id", validateIdParams(["id"]), validateBody(updateLeadSchema), handleLeadPartialUpdate);
 
 router.post("/leads/import", validateBody(bulkImportSchema), (req, res) => handleBulkImport(req, res));
 router.post("/leads/bulk", validateBody(bulkImportSchema), (req, res) => handleBulkImport(req, res));
@@ -537,7 +545,7 @@ async function handleBulkImport(req, res) {
   });
 }
 
-router.patch("/leads/:id/status", validateBody(updateLeadStatusSchema), async (req, res) => {
+router.patch("/leads/:id/status", validateIdParams(["id"]), validateBody(updateLeadStatusSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { status, version: expectedVersion } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
@@ -608,7 +616,7 @@ router.patch("/leads/:id/status", validateBody(updateLeadStatusSchema), async (r
   res.json({ success: true, data: lead });
 });
 
-router.delete("/leads/:id", async (req, res) => {
+router.delete("/leads/:id", validateIdParams(["id"]), async (req, res) => {
   const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
@@ -629,7 +637,7 @@ router.delete("/leads/:id", async (req, res) => {
 // ============================================================================
 // Module 5: Assignment Engine & Aliases (Org-Scoped + Transactional)
 // ============================================================================
-router.post("/leads/:id/assign", validateBody(assignLeadSchema), async (req, res) => {
+router.post("/leads/:id/assign", validateIdParams(["id"]), validateBody(assignLeadSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { userId } = req.validatedBody;
   try {
@@ -716,12 +724,9 @@ router.get("/assignment/rules", (req, res) => {
   res.json({ success: true, data: rules });
 });
 
-router.post("/assignment/rules", requireOrgAdmin, (req, res) => {
+router.post("/assignment/rules", requireOrgAdmin, validateBody(assignmentRulesSchema), (req, res) => {
   const orgId = req.auth.organizationId;
-  const { rules } = req.body || {};
-  if (!Array.isArray(rules)) {
-    return res.status(400).json({ success: false, error: "rules array required" });
-  }
+  const { rules } = req.validatedBody;
   const scopedRules = rules.map(r => ({ ...r, organization_id: orgId, org_id: orgId }));
   const saved = store.saveAssignmentRules(scopedRules);
   broadcastEvent("assignment_rules:updated", saved);
@@ -731,14 +736,14 @@ router.post("/assignment/rules", requireOrgAdmin, (req, res) => {
 // ============================================================================
 // Module 6: Activity Tracking, Dialing & Call Logs (Org-Scoped + Transactional)
 // ============================================================================
-router.get("/activities", (req, res) => {
+router.get("/activities", validateQuery(eventsQuerySchema), (req, res) => {
   const orgId = req.auth.organizationId;
-  const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+  const limit = Math.min(Number(req.validatedQuery.limit) || 100, 500);
   const list = store.getActivitiesForOrg(orgId, limit);
   res.json({ success: true, count: list.length, data: list });
 });
 
-router.get("/activities/:leadId", (req, res) => {
+router.get("/activities/:leadId", validateIdParams(["leadId"]), (req, res) => {
   const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.leadId);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
@@ -748,13 +753,13 @@ router.get("/activities/:leadId", (req, res) => {
   res.json({ success: true, count: list.length, data: list });
 });
 
-router.post("/leads/:id/dial", async (req, res) => {
+router.post("/leads/:id/dial", validateIdParams(["id"]), validateBody(dialSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
     return res.status(404).json({ success: false, error: "Lead not found" });
   }
-  const agent = req.body?.agentPhone || store.getUserById(req.auth.userId, orgId)?.phone || "";
+  const agent = req.validatedBody?.agentPhone || store.getUserById(req.auth.userId, orgId)?.phone || "";
   try {
     const result = await dialWithOrgExotel(orgId, { from: agent, to: lead.phone });
     return res.json({ success: true, ...result });
@@ -763,7 +768,7 @@ router.post("/leads/:id/dial", async (req, res) => {
   }
 });
 
-router.post("/leads/:id/call", validateBody(callLogSchema), async (req, res) => {
+router.post("/leads/:id/call", validateIdParams(["id"]), validateBody(callLogSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { duration, outcome, notes, recordingUrl } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
@@ -784,7 +789,7 @@ router.post("/leads/:id/call", validateBody(callLogSchema), async (req, res) => 
       id: `note_${uuidv4().slice(0, 8)}`,
       authorId: req.auth.userId,
       authorName: req.auth.userName,
-      text: `[Call Log - ${outcome}] ${notes}`,
+      text: `Call Log ${outcome}. ${notes}`,
       timestamp: new Date().toISOString()
     };
     lead.notes.unshift(newNote);
@@ -813,7 +818,7 @@ router.post("/leads/:id/call", validateBody(callLogSchema), async (req, res) => 
   res.json({ success: true, data: lead, callDetails: { duration, outcome, notes } });
 });
 
-router.post(["/leads/:id/note", "/leads/:id/notes"], validateBody(noteSchema), async (req, res) => {
+router.post(["/leads/:id/note", "/leads/:id/notes"], validateIdParams(["id"]), validateBody(noteSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { text } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
@@ -852,7 +857,7 @@ router.post(["/leads/:id/note", "/leads/:id/notes"], validateBody(noteSchema), a
   res.status(201).json({ success: true, data: newNote, lead });
 });
 
-router.post(["/leads/:id/follow-up", "/leads/:id/followup"], validateBody(followUpSchema), async (req, res) => {
+router.post(["/leads/:id/follow-up", "/leads/:id/followup"], validateIdParams(["id"]), validateBody(followUpSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { scheduledDate, scheduledTime, type, notes } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
@@ -900,7 +905,7 @@ router.get("/follow-ups", (req, res) => {
   res.json({ success: true, count: list.length, data: list });
 });
 
-router.patch("/follow-ups/:id", validateBody(updateFollowUpSchema), async (req, res) => {
+router.patch("/follow-ups/:id", validateIdParams(["id"]), validateBody(updateFollowUpSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const existing = store.getFollowUpsForOrg(orgId, null).find(f => f.id === req.params.id);
   if (!existing) {
@@ -925,7 +930,7 @@ router.get("/notifications", (req, res) => {
   res.json({ success: true, count: list.length, data: list });
 });
 
-router.patch("/notifications/:id/read", async (req, res) => {
+router.patch("/notifications/:id/read", validateIdParams(["id"]), async (req, res) => {
   const orgId = req.auth.organizationId;
   const notif = store.markNotificationRead(req.params.id, orgId);
   if (!notif) return res.status(404).json({ success: false, error: "Notification not found" });
@@ -933,9 +938,9 @@ router.patch("/notifications/:id/read", async (req, res) => {
   res.json({ success: true, data: notif });
 });
 
-router.post("/notifications/read-all", async (req, res) => {
+router.post("/notifications/read-all", validateBody(notificationsReadAllSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
-  store.markAllNotificationsRead(req.body?.userId || null, orgId);
+  store.markAllNotificationsRead(req.validatedBody?.userId || null, orgId);
   await dbMarkNotificationRead(orgId, null);
   res.json({ success: true, message: "All notifications marked as read" });
 });
@@ -944,25 +949,27 @@ router.post("/notifications/read-all", async (req, res) => {
 // Module 9: Reports & Analytics (Strictly Org-Scoped + Date Range Checked)
 // ============================================================================
 function parseReportDateRange(req, res) {
-  const { from, to } = req.query || {};
-  let fromMs = null;
-  let toMs = null;
-  if (from) {
-    fromMs = Date.parse(String(from));
-    if (Number.isNaN(fromMs)) {
-      res.status(400).json({ success: false, error: "Invalid 'from' date parameter" });
-      return null;
-    }
+  const parsed = dateRangeQuerySchema.safeParse(req.query || {});
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0] || {};
+    res.status(400).json({
+      success: false,
+      field: issue.path?.join(".") || "dateRange",
+      rule: issue.params?.rule || "date",
+      error: issue.message || "Invalid date range query parameter"
+    });
+    return null;
   }
-  if (to) {
-    toMs = Date.parse(String(to));
-    if (Number.isNaN(toMs)) {
-      res.status(400).json({ success: false, error: "Invalid 'to' date parameter" });
-      return null;
-    }
-  }
+  const { from, to } = parsed.data;
+  let fromMs = from ? Date.parse(from) : null;
+  let toMs = to ? Date.parse(to) : null;
   if (fromMs !== null && toMs !== null && fromMs > toMs) {
-    res.status(400).json({ success: false, error: "Invalid date range: 'from' cannot be after 'to'." });
+    res.status(400).json({
+      success: false,
+      field: "from",
+      rule: "date_order",
+      error: "Invalid date range: 'from' cannot be after 'to'."
+    });
     return null;
   }
   return { fromMs, toMs };

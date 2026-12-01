@@ -4,6 +4,7 @@ import { ingestLead } from "../services/leadIngestionPipeline.js";
 import { hmacSha256, timingSafeEqualWeb, verifyMetaSignature } from "../utils/crypto.js";
 import { processQueuedWebhookEvent } from "../services/providerSyncService.js";
 import { dbSaveWebhookEvent } from "../db/repository.js";
+import { publicLeadSchema, phoneSchema, validateIdParams } from "../utils/validation.js";
 
 const router = express.Router();
 
@@ -29,7 +30,7 @@ async function dispatchWebhookEvent(eventId) {
 // Authenticated via URL secret query (?token=...) or X-LeadIQ-Key header
 // Accepts both JSON and application/x-www-form-urlencoded
 // ==============================================================================
-router.post("/leads/:connection_id", async (req, res) => {
+router.post("/leads/:connection_id", validateIdParams(["connection_id"]), async (req, res) => {
   const { connection_id } = req.params;
   const token = req.query.token || req.query.key || req.headers["x-leadiq-key"] || req.headers["x-api-key"];
 
@@ -49,15 +50,27 @@ router.post("/leads/:connection_id", async (req, res) => {
     });
   }
 
+  const rawBody = req.body || {};
   // Spam Honeypot Detection (Plain HTML form embeds)
-  if (req.body._hp_trap || req.body.honeypot || req.body._bot_check) {
+  if (rawBody._hp_trap || rawBody.honeypot || rawBody._bot_check) {
     return res.status(200).json({
       success: true,
       message: "Submission acknowledged (spam filter active)."
     });
   }
 
-  const payload = req.body || {};
+  const parsed = publicLeadSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0] || {};
+    return res.status(400).json({
+      success: false,
+      field: issue.path?.join(".") || "body",
+      rule: issue.params?.rule || issue.code || "validation",
+      error: issue.message || "Validation failed"
+    });
+  }
+
+  const payload = parsed.data;
   const result = await ingestLead({
     connectionId: connection.id,
     source: connection.name || "Universal Webhook",
@@ -356,15 +369,24 @@ router.post("/call-to-lead", async (req, res) => {
   const dialWhom = body.To || body.DialWhomNumber || "Sales Line";
 
   if (!callerNumber) {
-    return res.status(400).json({ error: "No caller phone number detected in payload" });
+    return res.status(400).json({ success: false, field: "From", rule: "phone", error: "No caller phone number detected in payload" });
+  }
+  const phoneCheck = phoneSchema.safeParse(String(callerNumber).replace(/\s+/g, ""));
+  if (!phoneCheck.success) {
+    return res.status(400).json({
+      success: false,
+      field: "From",
+      rule: "phone",
+      error: phoneCheck.error.issues[0]?.message || "Invalid caller phone number"
+    });
   }
 
   const result = await ingestLead({
     connectionId: "conn_call_to_lead",
-    source: "Missed Call / IVR",
+    source: "Missed Call",
     payload: {
-      name: body.CallerName || `Caller (${callerNumber.slice(-4)})`,
-      phone: callerNumber,
+      name: body.CallerName || `Caller ${phoneCheck.data.slice(-4)}`,
+      phone: phoneCheck.data,
       company: "Inbound Phone Prospect",
       message: `Missed call / inbound phone ring on line ${dialWhom}. Call SID: ${callSid}`,
       external_lead_id: callSid,

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { X, UploadCloud, FileSpreadsheet, CheckCircle2, AlertCircle, Sparkles } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "./SafeInput";
 
 export default function BulkImportModal({ onClose, onImportCompleted }) {
   const { currentUser } = useAuth();
@@ -10,11 +11,11 @@ export default function BulkImportModal({ onClose, onImportCompleted }) {
   const [autoAssign, setAutoAssign] = useState(true);
   const [isUploading, setIsUploading] = useState(false);
   const [previewData, setPreviewData] = useState([
-    { name: "Carlos Mendoza", company: "AeroDynamics Corp", email: "carlos@aerodynamics.mx", phone: "+52 55 1234 5678", source: "Excel Upload", priority: "High", value: 34000 },
-    { name: "Hannah Schmidt", company: "Berlin Solar Systems", email: "hannah@berlinsolar.de", phone: "+49 30 98765432", source: "Excel Upload", priority: "Medium", value: 21000 },
-    { name: "Kenji Sato", company: "Nippon Cyber Systems", email: "ksato@nipponcyber.jp", phone: "+81 3 5555 0142", source: "Excel Upload", priority: "High", value: 48000 },
-    { name: "Zara O'Sullivan", company: "Dublin FinTech Ventures", email: "zara@dublinfintech.ie", phone: "+353 1 496 0000", source: "Excel Upload", priority: "High", value: 19500 },
-    { name: "Viktor Ivanov", company: "Nordic Timber & Trade", email: "viktor@nordictimber.fi", phone: "+358 9 123 4567", source: "Excel Upload", priority: "Low", value: 9000 }
+    { name: "Carlos Mendoza", company: "AeroDynamics Corp", email: "carlos@aerodynamics.mx", phone: "+525512345678", source: "Excel Upload", priority: "High", value: 34000 },
+    { name: "Hannah Schmidt", company: "Berlin Solar Systems", email: "hannah@berlinsolar.de", phone: "+493098765432", source: "Excel Upload", priority: "Medium", value: 21000 },
+    { name: "Kenji Sato", company: "Nippon Cyber Systems", email: "ksato@nipponcyber.jp", phone: "+81355550142", source: "Excel Upload", priority: "High", value: 48000 },
+    { name: "Zara O Sullivan", company: "Dublin FinTech Ventures", email: "zara@dublinfintech.ie", phone: "+35314960000", source: "Excel Upload", priority: "High", value: 19500 },
+    { name: "Viktor Ivanov", company: "Nordic Timber and Trade", email: "viktor@nordictimber.fi", phone: "+35891234567", source: "Excel Upload", priority: "Low", value: 9000 }
   ]);
 
   const handleExecuteImport = async () => {
@@ -136,7 +137,7 @@ export default function BulkImportModal({ onClose, onImportCompleted }) {
           alignItems: "center",
           gap: "10px"
         }}>
-          <input
+          <SafeInput
             type="checkbox"
             id="bulk-auto-assign"
             checked={autoAssign}

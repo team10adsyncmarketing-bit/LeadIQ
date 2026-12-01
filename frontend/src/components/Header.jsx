@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from "react";
-import { 
-  Search, 
-  Plus, 
-  RotateCcw, 
-  Zap, 
-  UserCheck, 
+import {
+  Search,
+  Plus,
+  RotateCcw,
+  Zap,
+  UserCheck,
   LogOut,
   Sparkles,
   UploadCloud,
@@ -15,11 +15,12 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import SafeInput from "./SafeInput";
 
-export default function Header({ 
-  searchQuery, 
-  setSearchQuery, 
-  onOpenAddModal, 
+export default function Header({
+  searchQuery,
+  setSearchQuery,
+  onOpenAddModal,
   onOpenImportModal,
   onOpenSandboxModal,
   onTriggerRoundRobin,
@@ -128,14 +129,15 @@ export default function Header({
           <Menu size={20} />
         </button>
         <div style={{ position: "relative", width: "100%" }}>
-          <Search 
-            size={18} 
-            color="var(--text-dim)" 
-            style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)" }} 
+          <Search
+            size={18}
+            color="var(--text-dim)"
+            style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)" }}
           />
-          <input
+          <SafeInput
             id="global-lead-search"
-            type="text"
+            policyType="search"
+            type="search"
             className="form-input"
             placeholder="Search leads, companies, phones, emails..."
             value={searchQuery}
@@ -148,9 +150,9 @@ export default function Header({
       {/* Action Buttons & Persona Switcher */}
       <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
         {/* Quick Action: Inbound Simulation */}
-        <button 
+        <button
           id="btn-simulate-webhook"
-          className="btn btn-secondary btn-sm" 
+          className="btn btn-secondary btn-sm"
           onClick={onOpenSandboxModal}
           title="Simulate inbound lead capture from Facebook, Google Ads, or Web"
           style={{ borderColor: "rgba(99, 102, 241, 0.4)", background: "rgba(99, 102, 241, 0.08)" }}
@@ -161,9 +163,9 @@ export default function Header({
 
         {/* Quick Action: Round-Robin Distribution */}
         {currentUser?.role !== "Sales Executive" && (
-          <button 
+          <button
             id="btn-trigger-round-robin"
-            className="btn btn-secondary btn-sm" 
+            className="btn btn-secondary btn-sm"
             onClick={onTriggerRoundRobin}
             title="Automatically distribute all unassigned leads across sales team"
           >
@@ -174,9 +176,9 @@ export default function Header({
 
         {/* Quick Action: CSV Import */}
         {currentUser?.role !== "Sales Executive" && (
-          <button 
+          <button
             id="btn-open-csv-import"
-            className="btn btn-secondary btn-sm" 
+            className="btn btn-secondary btn-sm"
             onClick={onOpenImportModal}
             title="Upload CSV / Excel Batch"
           >
@@ -186,9 +188,9 @@ export default function Header({
         )}
 
         {/* Primary Action: Add Lead */}
-        <button 
+        <button
           id="btn-add-lead-primary"
-          className="btn btn-primary btn-sm" 
+          className="btn btn-primary btn-sm"
           onClick={onOpenAddModal}
         >
           <Plus size={16} />

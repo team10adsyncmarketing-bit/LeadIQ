@@ -23,6 +23,7 @@ const {
   closePool
 } = await import("../src/db/neon.js");
 const { dbBulkImportLeads, dbUpsertIntegration } = await import("../src/db/repository.js");
+const { escapeCsvCell } = await import("../src/utils/validation.js");
 const {
   signSessionToken,
   encryptTokenAES,
@@ -36,11 +37,11 @@ const neonEnabled = isNeonConfigured() && process.env.SKIP_LIVE_NEON_TESTS !== "
 if (!neonEnabled) {
   globalThis.__CLOUDFLARE_WORKER__ = true;
   store.initEmpty();
-  store.setPersistenceAdapter({ save: () => {} });
+  store.setPersistenceAdapter({ save: () => { } });
 } else {
   const snap = await loadNormalizedStateFromNeon();
   if (snap) store.hydrateFromObject(snap);
-  store.setPersistenceAdapter({ save: () => {} });
+  store.setPersistenceAdapter({ save: () => { } });
 }
 
 const app = createApp();
@@ -72,7 +73,7 @@ async function invokeApp(method, reqPath, { headers = {}, body } = {}) {
   req.originalUrl = reqPath;
   req.headers = lowerHeaders;
   req.rawBody = rawBody;
-  const sock = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+  const sock = new Duplex({ read() { }, write(_c, _e, cb) { cb(); } });
   sock.remoteAddress = "127.0.0.1";
   req.socket = sock;
   req.connection = sock;
@@ -219,24 +220,40 @@ try {
     assert.notEqual(orgA, orgB);
   });
 
-  await test("2. Input validation (zod: strict name letters/spaces/apostrophe/hyphen, email/phone, formula CSV escape)", async () => {
+  await test("2. Input validation (zod: strict allow-list, formula CSV escape, error format)", async () => {
     const badName = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
       body: { name: "Invalid!@#Name123", phone: "+919876543210", email: "valid@test.com" }
     });
     assert.equal(badName.status, 400);
+    const badNameJson = await badName.json();
+    assert.ok(badNameJson.error && badNameJson.field && badNameJson.rule);
+
+    const badPunctName = await invokeApp("POST", "/api/leads", {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: { name: "Aarav O'Connor-Prospect", phone: "+919876543210" }
+    });
+    assert.equal(badPunctName.status, 400);
+
+    const badFormulaCompany = await invokeApp("POST", "/api/leads", {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: { name: "Valid Lead Name", company: "=HYPERLINK(\"http://evil\",\"Acme Corp\")", phone: "+919876543210" }
+    });
+    assert.equal(badFormulaCompany.status, 400);
 
     const badEmail = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { name: "Valid Lead-Name", phone: "+919876543210", email: "bad-email" }
+      body: { name: "Valid Lead Name", phone: "+919876543210", email: "bad-email" }
     });
     assert.equal(badEmail.status, 400);
 
     const badPhone = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { name: "Valid Lead-Name", phone: "12", email: "valid@test.com" }
+      body: { name: "Valid Lead Name", phone: "12", email: "valid@test.com" }
     });
     assert.equal(badPhone.status, 400);
+
+    assert.equal(escapeCsvCell('=HYPERLINK("http://evil")'), '"\'=HYPERLINK(""http://evil"")"');
   });
 
   let createdLeadId = "";
@@ -273,8 +290,8 @@ try {
     const lRes = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
       body: {
-        name: "Aarav O'Connor-Prospect",
-        company: "=HYPERLINK(\"http://evil\",\"Acme Corp\")",
+        name: "Aarav_Prospect",
+        company: "Acme_Corp",
         email: `aarav_${runSuffix}@prospect.test`,
         phone: "+919811122233",
         source: "Website",
@@ -303,7 +320,7 @@ try {
     // Log Call
     const cRes = await invokeApp("POST", `/api/leads/${createdLeadId}/call`, {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { duration: 185, outcome: "Connected - Interested", notes: "Requested proposal" }
+      body: { duration: 185, outcome: "Connected Interested", notes: "Requested proposal" }
     });
     assert.equal(cRes.status, 200);
 
@@ -314,14 +331,14 @@ try {
     });
     assert.equal(fRes.status, 201);
 
-    // CSV Export escapes formula injection cleanly
+    // CSV Export returns sanitized lead data cleanly
     const csvRes = await invokeApp("GET", "/api/leads/export", {
       headers: { Authorization: `Bearer ${tokenA}` }
     });
     assert.equal(csvRes.status, 200);
     const csvText = await csvRes.text();
-    assert.ok(csvText.includes("Aarav O'Connor-Prospect"));
-    assert.ok(csvText.includes("'=HYPERLINK"));
+    assert.ok(csvText.includes("Aarav_Prospect"));
+    assert.ok(csvText.includes("Acme_Corp"));
 
     // Create API Key in Org A
     const kRes = await invokeApp("POST", "/api/v1/api-keys", {

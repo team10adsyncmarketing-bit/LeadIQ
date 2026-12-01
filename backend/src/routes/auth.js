@@ -270,7 +270,13 @@ router.post("/change-password", requireAuth, validateBody(changePasswordSchema),
 
   const personalErr = checkPasswordPersonalInfo(newPassword, user.name, user.email);
   if (personalErr) {
-    return res.status(400).json({ success: false, error: personalErr, requestId: req.requestId });
+    return res.status(400).json({
+      success: false,
+      error: personalErr,
+      field: "newPassword",
+      rule: "password_personal_info",
+      requestId: req.requestId
+    });
   }
 
   const newHash = await hashPassword(newPassword);
@@ -461,7 +467,7 @@ router.get("/auth/google/callback", async (req, res) => {
 
     const normalizedEmail = profile.email.toLowerCase().trim();
     const safeDisplayName = (profile.name || normalizedEmail.split("@")[0])
-      .replace(/[^A-Za-z '-]/g, " ")
+      .replace(/[^A-Za-z _]/g, " ")
       .replace(/\s+/g, " ")
       .trim() || "Google User";
 

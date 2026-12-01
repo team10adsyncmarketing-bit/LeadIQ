@@ -227,7 +227,7 @@ export async function loadNormalizedStateFromNeon() {
       phone: l.phone || "",
       phoneE164: l.phone_e164 || l.phone || "",
       email: l.email || "",
-      company: l.company || "Individual / Self",
+      company: l.company || "Individual",
       city: l.city || "Direct Inbound",
       job_title: l.job_title || "",
       website: l.website || "",
