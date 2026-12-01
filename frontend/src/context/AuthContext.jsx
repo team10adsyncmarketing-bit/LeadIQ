@@ -121,12 +121,12 @@ export const AuthProvider = ({ children }) => {
     return json.user;
   };
 
-  const register = async ({ name, organizationName, email, password }) => {
+  const register = async ({ name, organizationName, email, password, confirmPassword }) => {
     setAuthError("");
     const res = await fetch("/api/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, organizationName, email, password })
+      body: JSON.stringify({ name, organizationName, email, password, confirmPassword })
     });
     const json = await res.json();
     const accessToken = json.accessToken || json.token;

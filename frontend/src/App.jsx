@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { SocketProvider, useSocket } from "./context/SocketContext";
 
@@ -30,6 +30,7 @@ function MainApp() {
     const path = window.location.pathname;
     if (path === "/privacy") return "privacy";
     if (path === "/data-deletion") return "data-deletion";
+    if (path.startsWith("/leads/")) return "leads";
     if (path.includes("/integrations") || window.location.search.includes("connected=")) return "integrations";
     return "dashboard";
   });
@@ -38,11 +39,28 @@ function MainApp() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   // Modals & Drawer State
-  const [selectedLeadId, setSelectedLeadId] = useState(null);
+  const [selectedLeadId, setSelectedLeadId] = useState(() => {
+    const path = window.location.pathname;
+    if (path.startsWith("/leads/")) return decodeURIComponent(path.slice("/leads/".length)) || null;
+    return null;
+  });
   const [callLead, setCallLead] = useState(null);
   const [isAddLeadOpen, setIsAddLeadOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isSandboxOpen, setIsSandboxOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      if (callLead) setCallLead(null);
+      else if (isAddLeadOpen) setIsAddLeadOpen(false);
+      else if (isImportOpen) setIsImportOpen(false);
+      else if (isSandboxOpen) setIsSandboxOpen(false);
+      else if (selectedLeadId) setSelectedLeadId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [callLead, isAddLeadOpen, isImportOpen, isSandboxOpen, selectedLeadId]);
 
   if (loading) {
     return (

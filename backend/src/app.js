@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import { requestLoggerMiddleware } from "./middleware/requestLogger.js";
+import { isAllowedOrigin, securityHeadersMiddleware } from "./utils/securityHeaders.js";
 import { checkNeonHealth } from "./db/neon.js";
 import authRouter from "./routes/auth.js";
 import apiRouter from "./routes/api.js";
@@ -18,7 +19,12 @@ export function createApp() {
   const app = express();
 
   app.use(cors({
-    origin: (_origin, callback) => callback(null, true),
+    origin: (origin, callback) => {
+      if (isAllowedOrigin(origin)) return callback(null, true);
+      const err = new Error("CORS origin rejected");
+      err.status = 403;
+      return callback(err, false);
+    },
     credentials: true
   }));
 
@@ -31,6 +37,7 @@ export function createApp() {
   }));
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
   app.use(requestLoggerMiddleware);
+  app.use(securityHeadersMiddleware);
 
   // Health check endpoint (includes Neon Postgres status when configured)
   app.get("/health", async (_req, res) => {

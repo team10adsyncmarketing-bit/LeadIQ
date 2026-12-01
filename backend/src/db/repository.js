@@ -213,6 +213,18 @@ export async function dbCreateLeadWithActivity(orgId, lead, activity = null, not
   if (!isNeonConfigured()) return;
   await runInTenantTransaction(orgId, async (client) => {
     await insertLeadRow(client, orgId, lead);
+    if (Array.isArray(lead.notes)) {
+      for (const note of lead.notes) {
+        if (note && note.id && note.text) {
+          await client.query(
+            `INSERT INTO lead_notes (id, organization_id, lead_id, author_id, author_name, text, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7::timestamptz,NOW()))
+             ON CONFLICT (id) DO NOTHING`,
+            [note.id, orgId, lead.id, note.authorId || null, note.authorName || "", note.text, note.timestamp || null]
+          );
+        }
+      }
+    }
     if (activity) await insertActivityRow(client, orgId, activity);
     if (notification) await insertNotificationRow(client, orgId, notification);
   });
@@ -231,30 +243,146 @@ export async function dbBulkImportLeads(orgId, leadsList, bulkActivity = null, {
   });
 }
 
-export async function dbUpdateLead(orgId, lead) {
+export async function dbUpdateLead(orgId, lead, expectedVersion = null) {
   if (!isNeonConfigured()) return;
   await runInTenantTransaction(orgId, async (client) => {
+    if (expectedVersion !== null && expectedVersion !== undefined) {
+      const check = await client.query(
+        "SELECT version FROM leads WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL FOR UPDATE",
+        [lead.id, orgId]
+      );
+      if (check.rowCount === 0) throw new Error("Lead not found in organization");
+      if (Number(check.rows[0].version) !== Number(expectedVersion)) {
+        const err = new Error("Conflict: lead was modified by another session. Please refresh.");
+        err.status = 409;
+        throw err;
+      }
+    }
     await insertLeadRow(client, orgId, lead);
+    await client.query(
+      "UPDATE leads SET version = COALESCE(version, 1) + 1, updated_by = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3",
+      [lead.updatedBy || null, lead.id, orgId]
+    );
   });
 }
 
-export async function dbUpdateLeadStatus(orgId, lead, activity) {
+export async function dbUpdateLeadStatus(orgId, lead, activity, expectedVersion = null) {
   if (!isNeonConfigured()) return;
   await runInTenantTransaction(orgId, async (client) => {
+    if (expectedVersion !== null && expectedVersion !== undefined) {
+      const check = await client.query(
+        "SELECT version FROM leads WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL FOR UPDATE",
+        [lead.id, orgId]
+      );
+      if (check.rowCount === 0) throw new Error("Lead not found in organization");
+      if (Number(check.rows[0].version) !== Number(expectedVersion)) {
+        const err = new Error("Conflict: lead was modified by another session. Please refresh.");
+        err.status = 409;
+        throw err;
+      }
+    }
     const upd = await client.query(
-      "UPDATE leads SET status = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3 RETURNING id",
-      [lead.status, lead.id, orgId]
+      "UPDATE leads SET status = $1, version = COALESCE(version, 1) + 1, updated_by = $2, updated_at = NOW() WHERE id = $3 AND organization_id = $4 AND deleted_at IS NULL RETURNING id",
+      [lead.status, lead.updatedBy || null, lead.id, orgId]
     );
     if (upd.rowCount === 0) throw new Error("Lead not found in organization");
     await insertActivityRow(client, orgId, activity);
   });
 }
 
-export async function dbDeleteLead(orgId, leadId) {
+export async function dbDeleteLead(orgId, leadId, deletedBy = null) {
+  if (!isNeonConfigured()) return false;
+  return runInTenantTransaction(orgId, async (client) => {
+    const res = await client.query(
+      "UPDATE leads SET deleted_at = NOW(), deleted_by = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3 AND deleted_at IS NULL",
+      [deletedBy || null, leadId, orgId]
+    );
+    return res.rowCount > 0;
+  });
+}
+
+export async function dbHardDeleteLead(orgId, leadId) {
   if (!isNeonConfigured()) return false;
   return runInTenantTransaction(orgId, async (client) => {
     const res = await client.query("DELETE FROM leads WHERE id = $1 AND organization_id = $2", [leadId, orgId]);
     return res.rowCount > 0;
+  });
+}
+
+export async function dbUpdateFollowUp(orgId, followUp) {
+  if (!isNeonConfigured()) return;
+  await runInTenantTransaction(orgId, async (client) => {
+    await client.query(
+      `UPDATE followups
+       SET status = $1, scheduled_date = $2, scheduled_time = $3, notes = $4, updated_at = NOW()
+       WHERE id = $5 AND organization_id = $6`,
+      [followUp.status, followUp.scheduledDate, followUp.scheduledTime, followUp.notes || "", followUp.id, orgId]
+    );
+  });
+}
+
+export async function dbRevokeToken(tokenHash, orgId = null, userId = null, expiresAt = null) {
+  if (!isNeonConfigured()) return;
+  await runSystemTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO revoked_tokens (token_hash, organization_id, user_id, expires_at)
+       VALUES ($1, $2, $3, COALESCE($4::timestamptz, NOW() + INTERVAL '30 days'))
+       ON CONFLICT (token_hash) DO NOTHING`,
+      [tokenHash, orgId, userId, expiresAt]
+    );
+  });
+}
+
+export async function dbIsTokenRevoked(tokenHash) {
+  if (!isNeonConfigured()) return false;
+  return runSystemTransaction(async (client) => {
+    const r = await client.query(
+      "SELECT 1 FROM revoked_tokens WHERE token_hash = $1 AND expires_at > NOW() LIMIT 1",
+      [tokenHash]
+    );
+    return r.rowCount > 0;
+  });
+}
+
+export async function dbInvalidateUserSessions(orgId, userId) {
+  if (!isNeonConfigured()) return;
+  await runInTenantTransaction(orgId, async (client) => {
+    await client.query(
+      "UPDATE users SET session_invalidated_at = NOW(), updated_at = NOW() WHERE id = $1 AND organization_id = $2",
+      [userId, orgId]
+    );
+  });
+}
+
+export async function dbSaveResetToken(tokenHash, orgId, userId, expiresAt) {
+  if (!isNeonConfigured()) return;
+  await runSystemTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO password_reset_tokens (token_hash, organization_id, user_id, expires_at)
+       VALUES ($1, $2, $3, $4::timestamptz)
+       ON CONFLICT (token_hash) DO NOTHING`,
+      [tokenHash, orgId, userId, expiresAt]
+    );
+  });
+}
+
+export async function dbConsumeResetToken(tokenHash, newPasswordHash) {
+  if (!isNeonConfigured()) return null;
+  return runSystemTransaction(async (client) => {
+    const res = await client.query(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+       RETURNING organization_id, user_id`,
+      [tokenHash]
+    );
+    if (res.rowCount === 0) return null;
+    const { organization_id, user_id } = res.rows[0];
+    await client.query(
+      "UPDATE users SET password_hash = $1, session_invalidated_at = NOW(), updated_at = NOW() WHERE id = $2 AND organization_id = $3",
+      [newPasswordHash, user_id, organization_id]
+    );
+    return { organizationId: organization_id, userId: user_id };
   });
 }
 

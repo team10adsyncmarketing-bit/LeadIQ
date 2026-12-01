@@ -632,10 +632,10 @@ class PersistentDataStore {
 
   // --- Leads ---
   getLeads(filters = {}) {
-    let result = [...this.leads];
+    let result = (this.leads || []).filter(l => !l.deletedAt && !l.deleted_at);
 
-    if (filters.search) {
-      const q = filters.search.toLowerCase();
+    if (filters.search && String(filters.search).trim()) {
+      const q = String(filters.search).trim().toLowerCase();
       result = result.filter(l =>
         l.name?.toLowerCase().includes(q) ||
         l.customerName?.toLowerCase().includes(q) ||
@@ -666,17 +666,56 @@ class PersistentDataStore {
       }
     }
 
-    return result.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const ALLOWED_SORT = new Set(["createdAt", "updatedAt", "name", "value", "priority", "status"]);
+    const sortBy = ALLOWED_SORT.has(filters.sortBy) ? filters.sortBy : "createdAt";
+    const dir = String(filters.sortDir || "desc").toLowerCase() === "asc" ? 1 : -1;
+
+    return result.sort((a, b) => {
+      if (sortBy === "value") return dir * ((Number(a.value) || 0) - (Number(b.value) || 0));
+      if (sortBy === "name" || sortBy === "status" || sortBy === "priority") {
+        return dir * String(a[sortBy] || "").localeCompare(String(b[sortBy] || ""));
+      }
+      return dir * (new Date(a[sortBy] || a.createdAt || 0) - new Date(b[sortBy] || b.createdAt || 0));
+    });
   }
 
-  getLeadById(id) {
-    return this.leads.find(l => l.id === id || l._id === id);
+  getLeadById(id, { includeDeleted = false } = {}) {
+    return (this.leads || []).find(l => (l.id === id || l._id === id) && (includeDeleted || (!l.deletedAt && !l.deleted_at)));
+  }
+
+  revokeTokenHash(tokenHash, expiresAt = null) {
+    if (!this.revokedTokenHashes) this.revokedTokenHashes = new Map();
+    this.revokedTokenHashes.set(tokenHash, expiresAt ? new Date(expiresAt).getTime() : Date.now() + 30 * 86400 * 1000);
+  }
+
+  isTokenHashRevoked(tokenHash) {
+    if (!this.revokedTokenHashes) return false;
+    const exp = this.revokedTokenHashes.get(tokenHash);
+    if (!exp) return false;
+    if (Date.now() > exp) {
+      this.revokedTokenHashes.delete(tokenHash);
+      return false;
+    }
+    return true;
+  }
+
+  saveResetTokenMem(tokenHash, organizationId, userId, expiresAt) {
+    if (!this.resetTokenCache) this.resetTokenCache = new Map();
+    this.resetTokenCache.set(tokenHash, { organizationId, userId, expiresAt: new Date(expiresAt).getTime(), used: false });
+  }
+
+  consumeResetTokenMem(tokenHash) {
+    if (!this.resetTokenCache) return null;
+    const entry = this.resetTokenCache.get(tokenHash);
+    if (!entry || entry.used || Date.now() > entry.expiresAt) return null;
+    entry.used = true;
+    return { organizationId: entry.organizationId, userId: entry.userId };
   }
 
   findLeadByContact(email, phone) {
     const normEmail = email ? email.trim().toLowerCase() : null;
     const normPhone = phone ? phone.replace(/[^0-9+]/g, "") : null;
-    
+
     return this.leads.find(l => {
       if (normEmail && l.email && l.email.trim().toLowerCase() === normEmail) return true;
       if (normPhone && l.phone && l.phone.replace(/[^0-9+]/g, "") === normPhone && normPhone.length > 6) return true;
@@ -724,8 +763,8 @@ class PersistentDataStore {
     }
 
     const isTestLead = Boolean(
-      data.isTest || 
-      data.tags?.includes("Test Lead") || 
+      data.isTest ||
+      data.tags?.includes("Test Lead") ||
       (data.sourceCampaign && data.sourceCampaign.toLowerCase().includes("test")) ||
       (data.metadata && data.metadata.is_test)
     );
@@ -837,9 +876,9 @@ class PersistentDataStore {
 
   clearTestLeads() {
     const beforeCount = this.leads.length;
-    this.leads = this.leads.filter(l => 
-      !l.isTest && 
-      !l.tags?.includes("Test Lead") && 
+    this.leads = this.leads.filter(l =>
+      !l.isTest &&
+      !l.tags?.includes("Test Lead") &&
       !l.sourceCampaign?.toLowerCase().includes("test")
     );
     const removedCount = beforeCount - this.leads.length;
@@ -1178,8 +1217,7 @@ class PersistentDataStore {
       }));
   }
 
-  async createApiKey({ name, createdBy = "admin", orgId = null, organizationId = null, org_id = null }) {
-    const resolvedOrgId = orgId || organizationId || org_id || "default_tenant";
+  async createApiKey({ name, createdBy = "admin", orgId = "default_tenant" }) {
     if (!this.apiKeys) this.apiKeys = [];
     const rawKey = `lq_live_${uuidv4().replace(/-/g, "")}`;
     const prefix = rawKey.slice(0, 12);
@@ -1192,8 +1230,8 @@ class PersistentDataStore {
 
     const keyRecord = {
       id: `key_${uuidv4().slice(0, 8)}`,
-      organization_id: resolvedOrgId,
-      org_id: resolvedOrgId,
+      organization_id: orgId,
+      org_id: orgId,
       name: name || "Default API Key",
       key_hash: keyHash,
       prefix: `${prefix}...`,
@@ -1209,7 +1247,7 @@ class PersistentDataStore {
     return {
       keyRecord: {
         id: keyRecord.id,
-        organization_id: resolvedOrgId,
+        organization_id: orgId,
         name: keyRecord.name,
         prefix: keyRecord.prefix,
         created_by: keyRecord.created_by,
@@ -1592,7 +1630,7 @@ class PersistentDataStore {
       s => s.organization_id === orgId &&
         s.integration_id === sourceData.integration_id &&
         ((sourceData.external_form_id && s.external_form_id === sourceData.external_form_id) ||
-         (sourceData.external_page_id && !sourceData.external_form_id && s.external_page_id === sourceData.external_page_id))
+          (sourceData.external_page_id && !sourceData.external_form_id && s.external_page_id === sourceData.external_page_id))
     );
     if (idx >= 0) {
       this.leadSources[idx] = {

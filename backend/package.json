@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node tests/privyrPlatformTests.js && node tests/hardeningSuite.test.js"
+    "test": "node tests/privyrPlatformTests.js && node tests/hardeningSuite.test.js && node ../tests/api/qaHardening.test.js"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.1",

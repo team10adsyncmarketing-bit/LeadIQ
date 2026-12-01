@@ -1,4 +1,6 @@
-import { verifySessionToken } from "../utils/crypto.js";
+import { verifySessionToken, sha256 } from "../utils/crypto.js";
+import { store } from "../store/index.js";
+import { dbIsTokenRevoked } from "../db/repository.js";
 
 const ADMIN_ROLES = new Set(["admin", "super_admin"]);
 const loginAttempts = new Map();
@@ -29,14 +31,14 @@ export function rejectViewerWrites(req, res, next) {
 
 /**
  * Verify signed HS256 JWT Bearer token on protected routes.
- * Never trusts client-supplied X-Org-Id / X-User-Role / X-User-Id headers.
+ * Rejects revoked tokens and sessions issued before user.sessionInvalidatedAt.
  */
 export async function requireAuth(req, res, next) {
   const authHeader = req.headers?.authorization || "";
   if (!authHeader.startsWith("Bearer ")) {
     return res.status(401).json({
       success: false,
-      error: "Authentication required. Provide a valid Bearer token.",
+      error: "Authentication required.",
       requestId: req.requestId
     });
   }
@@ -51,6 +53,36 @@ export async function requireAuth(req, res, next) {
     });
   }
 
+  const tokenHash = await sha256(token);
+  if (store.isTokenHashRevoked(tokenHash) || (await dbIsTokenRevoked(tokenHash))) {
+    return res.status(401).json({
+      success: false,
+      error: "Session has been logged out.",
+      requestId: req.requestId
+    });
+  }
+
+  const memUser = store.getUserById(String(payload.sub), String(payload.org));
+  if (memUser) {
+    if (memUser.status !== "active") {
+      return res.status(401).json({
+        success: false,
+        error: "User account is inactive.",
+        requestId: req.requestId
+      });
+    }
+    if (memUser.sessionInvalidatedAt && payload.iat) {
+      const invalidatedMs = new Date(memUser.sessionInvalidatedAt).getTime();
+      if (payload.iat * 1000 < invalidatedMs - 1000) {
+        return res.status(401).json({
+          success: false,
+          error: "Session invalidated. Please sign in again.",
+          requestId: req.requestId
+        });
+      }
+    }
+  }
+
   const role = normalizeRole(payload.role);
   req.auth = {
     userId: String(payload.sub),
@@ -59,15 +91,14 @@ export async function requireAuth(req, res, next) {
     role,
     rawRole: payload.role || "Sales Executive",
     isAdmin: isAdminRole(role),
-    organizationId: String(payload.org)
+    organizationId: String(payload.org),
+    tokenHash,
+    tokenExp: payload.exp ? new Date(payload.exp * 1000).toISOString() : null
   };
 
   next();
 }
 
-/**
- * Enforce organization admin / super_admin permission.
- */
 export function requireOrgAdmin(req, res, next) {
   if (!req.auth) {
     return res.status(401).json({
@@ -79,7 +110,7 @@ export function requireOrgAdmin(req, res, next) {
   if (!req.auth.isAdmin) {
     return res.status(403).json({
       success: false,
-      error: "Forbidden: Only organization admins or super_admins can perform this action.",
+      error: "Forbidden: insufficient permissions.",
       requestId: req.requestId
     });
   }
@@ -87,22 +118,27 @@ export function requireOrgAdmin(req, res, next) {
 }
 
 /**
- * Sliding-window rate limiter for auth endpoints (15 requests / 60s per key).
+ * Sliding-window rate limiter for auth endpoints (5 attempts per 15 minutes per IP + email).
  */
 export function rateLimitAuth(req, res, next) {
   const ip = req.headers?.["cf-connecting-ip"] || req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown";
   const email = String(req.body?.email || "").toLowerCase().trim();
   const key = `${ip}:${email}`;
   const now = Date.now();
-  const recent = (loginAttempts.get(key) || []).filter(ts => now - ts < 60000);
-  if (recent.length >= 15) {
+  const windowMs = 15 * 60 * 1000;
+  const recent = (loginAttempts.get(key) || []).filter(ts => now - ts < windowMs);
+  if (recent.length >= 5) {
     return res.status(429).json({
       success: false,
-      error: "Too many authentication attempts. Please wait 60 seconds and try again.",
+      error: "Too many authentication attempts. Please wait 15 minutes and try again.",
       requestId: req.requestId
     });
   }
   recent.push(now);
   loginAttempts.set(key, recent);
   next();
+}
+
+export function resetAuthRateLimiter() {
+  loginAttempts.clear();
 }
