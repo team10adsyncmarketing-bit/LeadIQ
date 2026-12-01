@@ -77,9 +77,10 @@ async function tryRefreshAccessToken(originalFetch) {
       });
       if (!res.ok) return null;
       const json = await res.json();
-      if (json.success && json.accessToken) {
-        setAuthTokens({ accessToken: json.accessToken, refreshToken: json.refreshToken });
-        return json.accessToken;
+      const nextToken = json.accessToken || json.token;
+      if (json.success && nextToken) {
+        setAuthTokens({ accessToken: nextToken, refreshToken: json.refreshToken });
+        return nextToken;
       }
       return null;
     } catch {

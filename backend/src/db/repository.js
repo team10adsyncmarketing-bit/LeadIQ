@@ -223,7 +223,7 @@ export async function dbBulkImportLeads(orgId, leadsList, bulkActivity = null, {
   await runInTenantTransaction(orgId, async (client) => {
     for (let i = 0; i < leadsList.length; i++) {
       if (forceFailAtIndex === i) {
-        throw new Error("Simulated mid-batch failure for rollback verification");
+        throw new Error("Simulated mid-transaction failure for rollback verification");
       }
       await insertLeadRow(client, orgId, leadsList[i]);
     }
@@ -385,6 +385,7 @@ export async function dbUpsertIntegration(orgId, integration, tokenRec = null) {
       [integration.id, orgId, integration.provider, integration.status, integration.display_name, integration.external_account_id || null, JSON.stringify(integration.config || {}), integration.connected_by || null, integration.last_synced_at || null, integration.last_error || null, integration.created_at || null]
     );
     if (tokenRec) {
+      const tokenId = tokenRec.id || `tok_${integration.id}`;
       await client.query(
         `INSERT INTO integration_tokens (id, integration_id, organization_id, encrypted_access_token, encrypted_refresh_token, expires_at, scopes, created_at, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6::timestamptz,$7::jsonb,COALESCE($8::timestamptz,NOW()),NOW())
@@ -394,7 +395,7 @@ export async function dbUpsertIntegration(orgId, integration, tokenRec = null) {
            expires_at = EXCLUDED.expires_at,
            scopes = EXCLUDED.scopes,
            updated_at = NOW()`,
-        [tokenRec.id, integration.id, orgId, tokenRec.encrypted_access_token || "", tokenRec.encrypted_refresh_token || null, tokenRec.expires_at || null, JSON.stringify(tokenRec.scopes || []), tokenRec.created_at || null]
+        [tokenId, integration.id, orgId, tokenRec.encrypted_access_token || "", tokenRec.encrypted_refresh_token || null, tokenRec.expires_at || null, JSON.stringify(tokenRec.scopes || []), tokenRec.created_at || null]
       );
     }
   });

@@ -1,7 +1,7 @@
 import express from "express";
 import { v4 as uuidv4 } from "uuid";
 import { store } from "../store/index.js";
-import { requireAuth, requireOrgAdmin } from "../middleware/auth.js";
+import { requireAuth, requireOrgAdmin, rejectViewerWrites, isFieldAgentRole } from "../middleware/auth.js";
 import { hashPassword } from "../utils/crypto.js";
 import {
   validateBody,
@@ -49,6 +49,13 @@ const router = express.Router();
 
 // Protect every route in apiRouter with verified JWT auth
 router.use(requireAuth);
+router.use(rejectViewerWrites);
+
+function scopedOrgLeads(req, orgId, filters = {}) {
+  const next = { ...filters };
+  if (isFieldAgentRole(req.auth.role)) next.assignedTo = req.auth.userId;
+  return store.getLeadsForOrg(orgId, next);
+}
 
 // ============================================================================
 // Module 2: User Management (Org-Scoped, Admin-Guarded Mutations)
@@ -56,7 +63,7 @@ router.use(requireAuth);
 router.get("/users", (req, res) => {
   const orgId = req.auth.organizationId;
   const users = store.getUsersForOrg(orgId);
-  const allLeads = store.getLeadsForOrg(orgId);
+  const allLeads = scopedOrgLeads(req, orgId);
 
   const enrichedUsers = users.map(user => {
     if (user.role === "Sales Executive") {
@@ -145,7 +152,7 @@ router.get("/teams", (req, res) => {
   const orgId = req.auth.organizationId;
   const teams = store.getTeamsForOrg(orgId);
   const users = store.getUsersForOrg(orgId);
-  const leads = store.getLeadsForOrg(orgId);
+  const leads = scopedOrgLeads(req, orgId);
 
   const enrichedTeams = teams.map(team => {
     const leader = users.find(u => u.id === team.teamLeader);
@@ -216,13 +223,13 @@ router.delete("/teams/:id", requireOrgAdmin, async (req, res) => {
 router.get("/leads", (req, res) => {
   const { status, priority, source, sourceProvider, campaignId, assignedTo, search } = req.query;
   const orgId = req.auth.organizationId;
-  const leads = store.getLeadsForOrg(orgId, {
+  const leads = scopedOrgLeads(req, orgId, {
     status,
     priority,
     source,
     sourceProvider,
     campaignId,
-    assignedTo,
+    assignedTo: isFieldAgentRole(req.auth.role) ? req.auth.userId : assignedTo,
     search
   });
   res.json({ success: true, count: leads.length, data: leads });
@@ -230,7 +237,7 @@ router.get("/leads", (req, res) => {
 
 router.get("/leads/export", (req, res) => {
   const orgId = req.auth.organizationId;
-  const leads = store.getLeadsForOrg(orgId);
+  const leads = scopedOrgLeads(req, orgId);
   const users = store.getUsersForOrg(orgId);
 
   const headers = "ID,CustomerName,Company,Phone,Email,City,LeadSource,Priority,Status,DealValue,AssignedTo,CreatedAt\n";
@@ -262,6 +269,9 @@ router.get("/leads/:id", (req, res) => {
   const orgId = req.auth.organizationId;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
+  if (isFieldAgentRole(req.auth.role) && lead.assignedTo && lead.assignedTo !== req.auth.userId) {
     return res.status(404).json({ success: false, error: "Lead not found" });
   }
 
@@ -297,7 +307,7 @@ router.post("/leads", validateBody(createLeadSchema), async (req, res) => {
   } = req.validatedBody;
 
   const leadName = name || customerName;
-  const orgLeads = store.getLeadsForOrg(orgId);
+  const orgLeads = scopedOrgLeads(req, orgId);
   const existing = orgLeads.find(l =>
     (email && l.email?.toLowerCase() === email.toLowerCase()) ||
     (phone && l.phone?.replace(/\D/g, "") === phone.replace(/\D/g, ""))
@@ -378,7 +388,7 @@ router.post("/leads/bulk", validateBody(bulkImportSchema), (req, res) => handleB
 async function handleBulkImport(req, res) {
   const orgId = req.auth.organizationId;
   const { leads: rawLeads, autoAssignToTeam } = req.validatedBody;
-  const orgLeads = store.getLeadsForOrg(orgId);
+  const orgLeads = scopedOrgLeads(req, orgId);
 
   const createdList = [];
   let skippedDuplicates = 0;
@@ -705,7 +715,7 @@ router.post("/leads/:id/call", validateBody(callLogSchema), async (req, res) => 
   res.json({ success: true, data: lead, callDetails: { duration, outcome, notes } });
 });
 
-router.post("/leads/:id/note", validateBody(noteSchema), async (req, res) => {
+router.post(["/leads/:id/note", "/leads/:id/notes"], validateBody(noteSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { text } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
@@ -741,10 +751,10 @@ router.post("/leads/:id/note", validateBody(noteSchema), async (req, res) => {
   store.save();
 
   broadcastEvent("lead:updated", lead);
-  res.json({ success: true, data: newNote, lead });
+  res.status(201).json({ success: true, data: newNote, lead });
 });
 
-router.post("/leads/:id/follow-up", validateBody(followUpSchema), async (req, res) => {
+router.post(["/leads/:id/follow-up", "/leads/:id/followup"], validateBody(followUpSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const { scheduledDate, scheduledTime, type, notes } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
@@ -781,7 +791,7 @@ router.post("/leads/:id/follow-up", validateBody(followUpSchema), async (req, re
 
   await dbAddFollowUp(orgId, followUp, act);
   broadcastEvent("followup:created", followUp);
-  res.json({ success: true, data: followUp });
+  res.status(201).json({ success: true, data: followUp });
 });
 
 router.get("/follow-ups", (req, res) => {
@@ -821,7 +831,7 @@ router.post("/notifications/read-all", async (req, res) => {
 // ============================================================================
 router.get("/reports/daily", (req, res) => {
   const orgId = req.auth.organizationId;
-  const leads = store.getLeadsForOrg(orgId);
+  const leads = scopedOrgLeads(req, orgId);
   const activities = store.getActivitiesForOrg(orgId, 200);
 
   const callsToday = activities.filter(a => a.actionType === "CALL_MADE").length;
@@ -842,7 +852,7 @@ router.get("/reports/daily", (req, res) => {
 
 router.get("/reports/weekly", (req, res) => {
   const orgId = req.auth.organizationId;
-  const leads = store.getLeadsForOrg(orgId);
+  const leads = scopedOrgLeads(req, orgId);
   const won = leads.filter(l => l.status === "Closed Won");
   const wonRevenue = won.reduce((acc, curr) => acc + (curr.value || 0), 0);
   const conversionRate = leads.length > 0 ? ((won.length / leads.length) * 100).toFixed(1) : 0;
@@ -862,7 +872,7 @@ router.get("/reports/weekly", (req, res) => {
 
 router.get("/reports/monthly", (req, res) => {
   const orgId = req.auth.organizationId;
-  const leads = store.getLeadsForOrg(orgId);
+  const leads = scopedOrgLeads(req, orgId);
   const totalPipeline = leads.reduce((acc, curr) => acc + (curr.value || 0), 0);
   const wonRevenue = leads.filter(l => l.status === "Closed Won").reduce((acc, curr) => acc + (curr.value || 0), 0);
 
@@ -888,7 +898,7 @@ router.get("/reports/monthly", (req, res) => {
 router.get("/reports/employee", (req, res) => {
   const orgId = req.auth.organizationId;
   const users = store.getUsersForOrg(orgId).filter(u => u.role === "Sales Executive");
-  const allLeads = store.getLeadsForOrg(orgId);
+  const allLeads = scopedOrgLeads(req, orgId);
   const activities = store.getActivitiesForOrg(orgId, 500);
 
   const report = users.map(user => {
@@ -918,7 +928,7 @@ router.get("/dashboard/admin", (req, res) => handleAdminAnalytics(req, res));
 router.get("/dashboard/teamleader", (req, res) => {
   const orgId = req.auth.organizationId;
   const teams = store.getTeamsForOrg(orgId);
-  const leads = store.getLeadsForOrg(orgId);
+  const leads = scopedOrgLeads(req, orgId);
   const users = store.getUsersForOrg(orgId);
 
   res.json({
@@ -935,7 +945,7 @@ router.get("/dashboard/teamleader", (req, res) => {
 router.get("/dashboard/executive", (req, res) => {
   const orgId = req.auth.organizationId;
   const user = store.getUserById(req.auth.userId, orgId) || store.getSalesExecutives(orgId)[0];
-  const leads = store.getLeadsForOrg(orgId, { assignedTo: user?.id });
+  const leads = scopedOrgLeads(req, orgId, { assignedTo: user?.id });
   const followUps = store.getFollowUpsForOrg(orgId, user?.id);
 
   res.json({
@@ -954,7 +964,7 @@ router.get("/analytics/dashboard", (req, res) => handleAdminAnalytics(req, res))
 
 function handleAdminAnalytics(req, res) {
   const orgId = req.auth.organizationId;
-  const allLeads = store.getLeadsForOrg(orgId);
+  const allLeads = scopedOrgLeads(req, orgId);
   const allActivities = store.getActivitiesForOrg(orgId, 100);
   const users = store.getUsersForOrg(orgId);
 

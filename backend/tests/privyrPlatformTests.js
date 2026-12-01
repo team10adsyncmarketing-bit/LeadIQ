@@ -10,7 +10,7 @@ process.env.WHATSAPP_APP_SECRET = "test_wa_app_secret";
 
 const { store } = await import("../src/store/index.js");
 const { createApp } = await import("../src/app.js");
-const { encryptTokenAES, decryptTokenAES, signOAuthState, verifyOAuthState, hmacSha256 } = await import("../src/utils/crypto.js");
+const { encryptTokenAES, decryptTokenAES, signOAuthState, verifyOAuthState, signSessionToken, hmacSha256 } = await import("../src/utils/crypto.js");
 const { runScheduledMaintenance } = await import("../src/services/providerSyncService.js");
 
 store.initEmpty();
@@ -128,6 +128,10 @@ async function test(name, fn) {
 const orgA = store.ensureOrganization("org_alpha", { name: "Alpha Realty", public_key: "pub_alpha_111" });
 const orgB = store.ensureOrganization("org_beta", { name: "Beta Motors", public_key: "pub_beta_222" });
 
+const adminTokenA = await signSessionToken({ sub: "usr_alpha_admin", org: orgA.id, role: "Admin", email: "admin@alpha.test", type: "access" });
+const repTokenA = await signSessionToken({ sub: "usr_rep_1", org: orgA.id, role: "Sales Executive", email: "rep@alpha.test", type: "access" });
+const adminTokenB = await signSessionToken({ sub: "usr_beta_admin", org: orgB.id, role: "Admin", email: "admin@beta.test", type: "access" });
+
 await test("1. AES-GCM encryption and signed OAuth state verification", async () => {
   const cipher = await encryptTokenAES("secret_oauth_token_123");
   assert.ok(cipher.includes(":"));
@@ -155,21 +159,21 @@ await test("2. Tenant isolation: leads ingested for Org A never appear for Org B
   assert.equal(json.success, true);
   const leadAId = json.leadId;
 
-  const listARes = await invokeApp("GET", "/api/leads", { headers: { "X-Org-Id": orgA.id } });
+  const listARes = await invokeApp("GET", "/api/leads", { headers: { Authorization: `Bearer ${adminTokenA}` } });
   const listA = await listARes.json();
   assert.ok(listA.data.some(l => l.id === leadAId));
 
-  const listBRes = await invokeApp("GET", "/api/leads", { headers: { "X-Org-Id": orgB.id } });
+  const listBRes = await invokeApp("GET", "/api/leads", { headers: { Authorization: `Bearer ${adminTokenB}` } });
   const listB = await listBRes.json();
   assert.equal(listB.data.some(l => l.id === leadAId), false);
 
-  const detailBRes = await invokeApp("GET", `/api/leads/${leadAId}`, { headers: { "X-Org-Id": orgB.id } });
+  const detailBRes = await invokeApp("GET", `/api/leads/${leadAId}`, { headers: { Authorization: `Bearer ${adminTokenB}` } });
   assert.equal(detailBRes.status, 404);
 });
 
 await test("3. Admin-only integration access control (403 for non-admin)", async () => {
   const repRes = await invokeApp("POST", "/api/integrations/meta/disconnect", {
-    headers: { "X-Org-Id": orgA.id, "X-User-Role": "Sales Executive", "X-User-Id": "usr_rep_1" }
+    headers: { Authorization: `Bearer ${repTokenA}` }
   });
   assert.equal(repRes.status, 403);
 });
@@ -256,7 +260,7 @@ await test("7. Website public endpoint rejects bad input and ignores honeypot", 
 });
 
 await test("8. Tokens are never returned by GET /api/integrations", async () => {
-  const res = await invokeApp("GET", "/api/integrations", { headers: { "X-Org-Id": orgA.id } });
+  const res = await invokeApp("GET", "/api/integrations", { headers: { Authorization: `Bearer ${adminTokenA}` } });
   const rawText = await res.text();
   assert.equal(res.status, 200);
   assert.equal(rawText.includes("encrypted_access_token"), false);

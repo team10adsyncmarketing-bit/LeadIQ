@@ -105,6 +105,7 @@ router.post("/api-keys", requireAuth, requireOrgAdmin, async (req, res) => {
   const created = await store.createApiKey({
     name: parsed.data.name,
     createdBy: req.auth.userId,
+    orgId,
     organizationId: orgId
   });
   await dbUpsertApiKey(orgId, created.keyRecord);

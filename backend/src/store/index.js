@@ -1178,7 +1178,8 @@ class PersistentDataStore {
       }));
   }
 
-  async createApiKey({ name, createdBy = "admin", orgId = "default_tenant" }) {
+  async createApiKey({ name, createdBy = "admin", orgId = null, organizationId = null, org_id = null }) {
+    const resolvedOrgId = orgId || organizationId || org_id || "default_tenant";
     if (!this.apiKeys) this.apiKeys = [];
     const rawKey = `lq_live_${uuidv4().replace(/-/g, "")}`;
     const prefix = rawKey.slice(0, 12);
@@ -1191,8 +1192,8 @@ class PersistentDataStore {
 
     const keyRecord = {
       id: `key_${uuidv4().slice(0, 8)}`,
-      organization_id: orgId,
-      org_id: orgId,
+      organization_id: resolvedOrgId,
+      org_id: resolvedOrgId,
       name: name || "Default API Key",
       key_hash: keyHash,
       prefix: `${prefix}...`,
@@ -1208,7 +1209,7 @@ class PersistentDataStore {
     return {
       keyRecord: {
         id: keyRecord.id,
-        organization_id: orgId,
+        organization_id: resolvedOrgId,
         name: keyRecord.name,
         prefix: keyRecord.prefix,
         created_by: keyRecord.created_by,

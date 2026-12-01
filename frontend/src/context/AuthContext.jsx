@@ -30,16 +30,22 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const hydrateSession = useCallback(async () => {
-    // Handle Google OAuth callback tokens in URL hash (#auth_token=...&refresh_token=...)
+    // Handle Google OAuth callback tokens/errors in URL hash (#auth_token=...&refresh_token=... or #auth_error=...)
     if (typeof window !== "undefined") {
-      if (window.location.hash && window.location.hash.includes("auth_token=")) {
+      if (window.location.hash) {
         const hashParams = new URLSearchParams(window.location.hash.slice(1));
         const accessToken = hashParams.get("auth_token");
         const refreshToken = hashParams.get("refresh_token");
+        const hashErr = hashParams.get("auth_error");
         if (accessToken) {
           setAuthTokens({ accessToken, refreshToken });
         }
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        if (hashErr) {
+          setAuthError(hashErr);
+        }
+        if (accessToken || hashErr) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        }
       }
       const queryParams = new URLSearchParams(window.location.search);
       const oauthErr = queryParams.get("auth_error");
@@ -102,12 +108,13 @@ export const AuthProvider = ({ children }) => {
       body: JSON.stringify({ email, password })
     });
     const json = await res.json();
-    if (!res.ok || !json.success) {
+    const accessToken = json.accessToken || json.token;
+    if (!res.ok || !json.success || !accessToken) {
       const msg = json.error || "Sign in failed";
       setAuthError(msg);
       throw new Error(msg);
     }
-    setAuthTokens({ accessToken: json.accessToken, refreshToken: json.refreshToken });
+    setAuthTokens({ accessToken, refreshToken: json.refreshToken });
     setCurrentUser(json.user);
     setOrganization(json.organization || null);
     await fetchUsers();
@@ -122,12 +129,13 @@ export const AuthProvider = ({ children }) => {
       body: JSON.stringify({ name, organizationName, email, password })
     });
     const json = await res.json();
-    if (!res.ok || !json.success) {
+    const accessToken = json.accessToken || json.token;
+    if (!res.ok || !json.success || !accessToken) {
       const msg = json.error || "Registration failed";
       setAuthError(msg);
       throw new Error(msg);
     }
-    setAuthTokens({ accessToken: json.accessToken, refreshToken: json.refreshToken });
+    setAuthTokens({ accessToken, refreshToken: json.refreshToken });
     setCurrentUser(json.user);
     setOrganization(json.organization || null);
     await fetchUsers();
@@ -136,8 +144,7 @@ export const AuthProvider = ({ children }) => {
 
   const loginWithGoogle = async () => {
     setAuthError("");
-    const redirectUri = `${window.location.origin}/auth/google/callback`;
-    const apiTarget = apiUrl(`/api/auth/google/start?redirect_uri=${encodeURIComponent(window.location.origin)}`);
+    const apiTarget = apiUrl("/api/auth/google/start");
     const res = await fetch(apiTarget);
     const json = await res.json();
     if (!res.ok || !json.success || !json.authUrl) {
@@ -146,7 +153,7 @@ export const AuthProvider = ({ children }) => {
       throw new Error(msg);
     }
     window.location.href = json.authUrl;
-    return redirectUri;
+    return json.authUrl;
   };
 
   const logout = async () => {

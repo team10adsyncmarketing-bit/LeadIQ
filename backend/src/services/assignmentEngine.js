@@ -1,4 +1,5 @@
 import { store } from "../store/index.js";
+import { normalizeRole } from "../middleware/auth.js";
 import { logActivity } from "./activityLogger.js";
 import { broadcastEvent } from "./socketService.js";
 
@@ -12,7 +13,8 @@ export function assignLead(leadId, targetId, actorUser = null, organizationId = 
     throw new Error("Lead not found");
   }
 
-  if (actorUser?.role === "Sales Executive" && lead.assignedTo && lead.assignedTo !== actorUser.id) {
+  const actorRole = normalizeRole(actorUser?.role);
+  if ((actorRole === "sales_executive" || actorRole === "agent" || actorRole === "viewer") && lead.assignedTo && lead.assignedTo !== actorUser.id) {
     throw new Error("Permission Denied: Sales Executives cannot reassign leads owned by other team members.");
   }
 

@@ -11,6 +11,22 @@ export function isAdminRole(role) {
   return ADMIN_ROLES.has(normalizeRole(role));
 }
 
+export function isFieldAgentRole(role) {
+  const normalized = normalizeRole(role);
+  return normalized === "agent" || normalized === "sales_executive";
+}
+
+export function rejectViewerWrites(req, res, next) {
+  if (req.auth && normalizeRole(req.auth.role) === "viewer" && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    return res.status(403).json({
+      success: false,
+      error: "Viewers have read-only access.",
+      requestId: req.requestId
+    });
+  }
+  next();
+}
+
 /**
  * Verify signed HS256 JWT Bearer token on protected routes.
  * Never trusts client-supplied X-Org-Id / X-User-Role / X-User-Id headers.
