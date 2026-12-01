@@ -11,19 +11,28 @@ import {
   verifyOAuthState,
   generatePkcePair,
   encryptTokenAES,
-  generateSecureToken
+  generateSecureToken,
+  sha256
 } from "../utils/crypto.js";
 import {
   validateBody,
   loginSchema,
   registerSchema,
-  refreshTokenSchema
+  refreshTokenSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  changePasswordSchema,
+  checkPasswordPersonalInfo
 } from "../utils/validation.js";
 import {
   dbFindUserByEmail,
   dbRegisterOrgAndAdmin,
   dbUpsertUser,
-  dbUpsertIntegration
+  dbUpsertIntegration,
+  dbRevokeToken,
+  dbInvalidateUserSessions,
+  dbSaveResetToken,
+  dbConsumeResetToken
 } from "../db/repository.js";
 import { logActivity } from "../services/activityLogger.js";
 
@@ -80,9 +89,10 @@ router.post("/register", rateLimitAuth, validateBody(registerSchema), async (req
   const existingDb = await dbFindUserByEmail(normalizedEmail);
   const existingMem = store.getUserByEmail(normalizedEmail);
   if (existingDb || existingMem) {
-    return res.status(409).json({
+    // Generic error to prevent account enumeration
+    return res.status(400).json({
       success: false,
-      error: "An account with this email already exists.",
+      error: "Unable to complete registration with the provided details.",
       requestId: req.requestId
     });
   }
@@ -216,16 +226,114 @@ router.post("/refresh-token", rateLimitAuth, validateBody(refreshTokenSchema), a
   });
 });
 
-router.post("/logout", (_req, res) => {
+router.post("/logout", async (req, res) => {
+  const authHeader = req.headers?.authorization || "";
+  if (authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    const payload = await verifySessionToken(token);
+    const tokenHash = await sha256(token);
+    store.revokeTokenHash(tokenHash, payload?.exp ? new Date(payload.exp * 1000).toISOString() : null);
+    await dbRevokeToken(
+      tokenHash,
+      payload?.org || null,
+      payload?.sub || null,
+      payload?.exp ? new Date(payload.exp * 1000).toISOString() : null
+    );
+  }
+  const refreshTok = req.body?.refreshToken;
+  if (typeof refreshTok === "string" && refreshTok.length > 10) {
+    const rPayload = await verifySessionToken(refreshTok);
+    const rHash = await sha256(refreshTok);
+    store.revokeTokenHash(rHash, rPayload?.exp ? new Date(rPayload.exp * 1000).toISOString() : null);
+    await dbRevokeToken(
+      rHash,
+      rPayload?.org || null,
+      rPayload?.sub || null,
+      rPayload?.exp ? new Date(rPayload.exp * 1000).toISOString() : null
+    );
+  }
   res.json({ success: true, message: "Logged out successfully" });
 });
 
-router.post("/forgot-password", rateLimitAuth, (req, res) => {
-  const email = String(req.body?.email || "").trim();
+router.post("/change-password", requireAuth, validateBody(changePasswordSchema), async (req, res) => {
+  const { currentPassword, newPassword } = req.validatedBody;
+  const orgId = req.auth.organizationId;
+  const user = (await dbFindUserByEmail(req.auth.email)) || store.getUserById(req.auth.userId, orgId);
+  if (!user || !user.password_hash) {
+    return res.status(404).json({ success: false, error: "User not found", requestId: req.requestId });
+  }
+
+  const ok = await verifyPassword(currentPassword, user.password_hash);
+  if (!ok) {
+    return res.status(401).json({ success: false, error: "Current password is incorrect.", requestId: req.requestId });
+  }
+
+  const personalErr = checkPasswordPersonalInfo(newPassword, user.name, user.email);
+  if (personalErr) {
+    return res.status(400).json({ success: false, error: personalErr, requestId: req.requestId });
+  }
+
+  const newHash = await hashPassword(newPassword);
+  const invalidatedAt = new Date().toISOString();
+  user.password_hash = newHash;
+  user.sessionInvalidatedAt = invalidatedAt;
+
+  await dbUpsertUser(orgId, { ...user, password_hash: newHash });
+  await dbInvalidateUserSessions(orgId, user.id);
+  if (req.auth.tokenHash) {
+    store.revokeTokenHash(req.auth.tokenHash, req.auth.tokenExp);
+    await dbRevokeToken(req.auth.tokenHash, orgId, user.id, req.auth.tokenExp);
+  }
+
+  const issued = await issueAuthTokens(user);
+  return res.json({
+    success: true,
+    message: "Password updated and prior sessions invalidated.",
+    token: issued.token,
+    refreshToken: issued.refreshToken
+  });
+});
+
+router.post("/forgot-password", rateLimitAuth, validateBody(forgotPasswordSchema), async (req, res) => {
+  const normalizedEmail = req.validatedBody.email.toLowerCase().trim();
+  const user = (await dbFindUserByEmail(normalizedEmail)) || store.getUserByEmail(normalizedEmail);
+  if (user) {
+    const rawToken = generateSecureToken("rst", 24);
+    const tokenHash = await sha256(rawToken);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const orgId = user.organization_id || user.org_id || "default_tenant";
+    store.saveResetTokenMem(tokenHash, orgId, user.id, expiresAt);
+    await dbSaveResetToken(tokenHash, orgId, user.id, expiresAt);
+  }
   res.json({
     success: true,
-    message: `If an account exists for ${email || "that email"}, a password reset instruction has been sent.`
+    message: "If an account exists for that email, a password reset instruction has been sent."
   });
+});
+
+router.post("/reset-password", rateLimitAuth, validateBody(resetPasswordSchema), async (req, res) => {
+  const { token, newPassword } = req.validatedBody;
+  const tokenHash = await sha256(token);
+  const newHash = await hashPassword(newPassword);
+
+  const memMatch = store.consumeResetTokenMem(tokenHash);
+  const dbMatch = await dbConsumeResetToken(tokenHash, newHash);
+  const resolved = dbMatch || memMatch;
+
+  if (!resolved) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid or expired reset token.",
+      requestId: req.requestId
+    });
+  }
+
+  const memUser = store.getUserById(resolved.userId, resolved.organizationId);
+  if (memUser) {
+    memUser.password_hash = newHash;
+    memUser.sessionInvalidatedAt = new Date().toISOString();
+  }
+  return res.json({ success: true, message: "Password reset successful. All previous sessions have been invalidated." });
 });
 
 router.get("/auth/me", requireAuth, (req, res) => {
@@ -353,7 +461,7 @@ router.get("/auth/google/callback", async (req, res) => {
 
     const normalizedEmail = profile.email.toLowerCase().trim();
     const safeDisplayName = (profile.name || normalizedEmail.split("@")[0])
-      .replace(/[^A-Za-z _]/g, " ")
+      .replace(/[^A-Za-z '-]/g, " ")
       .replace(/\s+/g, " ")
       .trim() || "Google User";
 

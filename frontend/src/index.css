@@ -836,3 +836,17 @@ button {
     display: none;
   }
 }
+
+.table-container,
+.card,
+.drawer-panel,
+.modal-content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.table-responsive,
+.table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+}

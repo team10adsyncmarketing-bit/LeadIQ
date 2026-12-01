@@ -260,14 +260,30 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
     "Assigned",
     "Connected",
     "Interested",
+    "Not Interested",
     "Meeting Fixed",
     "Proposal Sent",
     "Payment Pending",
     "Closed Won",
-    "Closed Lost",
-    "Busy",
-    "No Answer"
+    "Closed Lost"
   ];
+
+  const handleDeleteLead = async () => {
+    if (!window.confirm(`Archive / delete lead "${lead.name}"?`)) return;
+    try {
+      const res = await fetch(`/api/leads/${lead.id}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        addToast({ type: "error", title: "Delete failed", message: json.error || "Unable to delete lead" });
+        return;
+      }
+      addToast({ type: "success", title: "Lead Deleted", message: `${lead.name} has been removed.` });
+      if (onLeadUpdated) onLeadUpdated();
+      onClose();
+    } catch (err) {
+      addToast({ type: "error", title: "Delete error", message: err.message });
+    }
+  };
 
   if (!lead && loading) {
     return (
@@ -302,18 +318,29 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
                 ID: {lead.id}
               </span>
             </div>
-            <h2 style={{ fontSize: "22px", color: "#fff", display: "flex", alignItems: "center", gap: "10px" }}>
+            <h2 style={{ fontSize: "22px", color: "#fff", display: "flex", alignItems: "center", gap: "10px", overflowWrap: "anywhere" }}>
               {lead.name}
             </h2>
           </div>
 
-          <button 
-            id="btn-close-lead-drawer"
-            className="btn-icon btn-secondary" 
-            onClick={onClose}
-          >
-            <X size={20} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={handleDeleteLead}
+              className="btn btn-secondary"
+              style={{ color: "#fca5a5", borderColor: "rgba(239, 68, 68, 0.35)", padding: "6px 10px", fontSize: "12px" }}
+              title="Delete lead"
+            >
+              Delete
+            </button>
+            <button 
+              id="btn-close-lead-drawer"
+              className="btn-icon btn-secondary" 
+              onClick={onClose}
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         {/* Lead Summary Info Banner */}

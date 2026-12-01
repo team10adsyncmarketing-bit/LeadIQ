@@ -181,7 +181,7 @@ export async function loadNormalizedStateFromNeon() {
       client.query("SELECT * FROM organizations ORDER BY created_at ASC"),
       client.query("SELECT * FROM users ORDER BY created_at ASC"),
       client.query("SELECT * FROM teams ORDER BY created_at ASC"),
-      client.query("SELECT * FROM leads ORDER BY created_at DESC"),
+      client.query("SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY created_at DESC"),
       client.query("SELECT * FROM lead_notes ORDER BY created_at DESC"),
       client.query("SELECT * FROM lead_activities ORDER BY created_at DESC LIMIT 1000"),
       client.query("SELECT * FROM followups ORDER BY created_at DESC"),
@@ -257,6 +257,10 @@ export async function loadNormalizedStateFromNeon() {
       aiScore: l.ai_score ?? null,
       lastContactedAt: l.last_contacted_at || null,
       notes: notesByLead.get(l.id) || [],
+      version: Number(l.version) || 1,
+      deletedAt: l.deleted_at || null,
+      createdBy: l.created_by || null,
+      updatedBy: l.updated_by || null,
       createdAt: l.created_at,
       updatedAt: l.updated_at
     }));
@@ -287,6 +291,7 @@ export async function loadNormalizedStateFromNeon() {
         team: u.team,
         status: u.status,
         capacity: u.capacity,
+        sessionInvalidatedAt: u.session_invalidated_at || null,
         metrics: u.metrics || { callsToday: 0, convertedMonth: 0, targetMonth: 15 }
       })),
       teams: teamsRes.rows.map(t => ({

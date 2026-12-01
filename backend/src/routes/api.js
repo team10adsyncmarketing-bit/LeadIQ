@@ -6,9 +6,11 @@ import { hashPassword } from "../utils/crypto.js";
 import {
   validateBody,
   escapeCsvCell,
+  stripCrLf,
   createUserSchema,
   updateUserSchema,
   createTeamSchema,
+  updateTeamSchema,
   createLeadSchema,
   updateLeadSchema,
   updateLeadStatusSchema,
@@ -17,7 +19,8 @@ import {
   bulkAssignSchema,
   callLogSchema,
   noteSchema,
-  followUpSchema
+  followUpSchema,
+  updateFollowUpSchema
 } from "../utils/validation.js";
 import {
   dbCreateLeadWithActivity,
@@ -28,6 +31,7 @@ import {
   dbLogCall,
   dbAddNote,
   dbAddFollowUp,
+  dbUpdateFollowUp,
   dbAssignLeads,
   dbUpsertUser,
   dbDeleteUser,
@@ -196,13 +200,13 @@ router.post("/teams", requireOrgAdmin, validateBody(createTeamSchema), async (re
   res.status(201).json({ success: true, data: newTeam });
 });
 
-router.put("/teams/:id", requireOrgAdmin, async (req, res) => {
+router.put("/teams/:id", requireOrgAdmin, validateBody(updateTeamSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
   const existing = store.getTeamById(req.params.id, orgId);
   if (!existing) return res.status(404).json({ success: false, error: "Team not found" });
 
-  await dbUpsertTeam(orgId, { ...existing, ...req.body });
-  const updated = store.updateTeam(req.params.id, req.body, orgId);
+  await dbUpsertTeam(orgId, { ...existing, ...req.validatedBody });
+  const updated = store.updateTeam(req.params.id, req.validatedBody, orgId);
   broadcastEvent("team:updated", updated);
   res.json({ success: true, data: updated });
 });
@@ -221,18 +225,36 @@ router.delete("/teams/:id", requireOrgAdmin, async (req, res) => {
 // Module 4: Lead Management & Export (Strictly Org-Scoped + Transactional)
 // ============================================================================
 router.get("/leads", (req, res) => {
-  const { status, priority, source, sourceProvider, campaignId, assignedTo, search } = req.query;
+  const { status, priority, source, sourceProvider, campaignId, assignedTo, search, sortBy, sortDir, page, limit } = req.query;
   const orgId = req.auth.organizationId;
-  const leads = scopedOrgLeads(req, orgId, {
+  const all = scopedOrgLeads(req, orgId, {
     status,
     priority,
     source,
     sourceProvider,
     campaignId,
     assignedTo: isFieldAgentRole(req.auth.role) ? req.auth.userId : assignedTo,
-    search
+    search: search ? String(search).trim() : "",
+    sortBy,
+    sortDir
   });
-  res.json({ success: true, count: leads.length, data: leads });
+
+  const total = all.length;
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const parsedLimit = limit ? Math.min(Math.max(1, parseInt(limit, 10) || 50), 200) : null;
+  const totalPages = parsedLimit ? Math.max(1, Math.ceil(total / parsedLimit)) : 1;
+  const sliced = parsedLimit
+    ? all.slice((parsedPage - 1) * parsedLimit, parsedPage * parsedLimit)
+    : all;
+
+  res.json({
+    success: true,
+    total,
+    count: sliced.length,
+    page: parsedPage,
+    totalPages,
+    data: sliced
+  });
 });
 
 router.get("/leads/export", (req, res) => {
@@ -245,18 +267,18 @@ router.get("/leads/export", (req, res) => {
     const rep = users.find(u => u.id === l.assignedTo);
     const repName = rep ? rep.name : "Unassigned";
     return [
-      escapeCsvCell(l.id),
-      escapeCsvCell(l.customerName || l.name),
-      escapeCsvCell(l.company),
-      escapeCsvCell(l.phone),
-      escapeCsvCell(l.email),
-      escapeCsvCell(l.city || "N/A"),
-      escapeCsvCell(l.leadSource || l.source),
-      escapeCsvCell(l.priority),
-      escapeCsvCell(l.status),
-      escapeCsvCell(l.value || 0),
-      escapeCsvCell(repName),
-      escapeCsvCell(l.createdAt)
+      escapeCsvCell(stripCrLf(l.id)),
+      escapeCsvCell(stripCrLf(l.customerName || l.name)),
+      escapeCsvCell(stripCrLf(l.company)),
+      escapeCsvCell(stripCrLf(l.phone)),
+      escapeCsvCell(stripCrLf(l.email)),
+      escapeCsvCell(stripCrLf(l.city || "N/A")),
+      escapeCsvCell(stripCrLf(l.leadSource || l.source)),
+      escapeCsvCell(stripCrLf(l.priority)),
+      escapeCsvCell(stripCrLf(l.status)),
+      escapeCsvCell(Number(l.value) || 0),
+      escapeCsvCell(stripCrLf(repName)),
+      escapeCsvCell(stripCrLf(l.createdAt))
     ].join(",");
   }).join("\n");
 
@@ -302,6 +324,7 @@ router.post("/leads", validateBody(createLeadSchema), async (req, res) => {
     sourceCampaign,
     priority,
     value,
+    notes,
     tags,
     autoAssign
   } = req.validatedBody;
@@ -321,6 +344,16 @@ router.post("/leads", validateBody(createLeadSchema), async (req, res) => {
     });
   }
 
+  const initialNotes = notes && String(notes).trim()
+    ? [{
+        id: `note_${uuidv4().slice(0, 8)}`,
+        authorId: req.auth.userId,
+        authorName: req.auth.userName,
+        text: String(notes).trim(),
+        timestamp: new Date().toISOString()
+      }]
+    : [];
+
   let lead = store.createLead({
     organization_id: orgId,
     org_id: orgId,
@@ -335,8 +368,10 @@ router.post("/leads", validateBody(createLeadSchema), async (req, res) => {
     sourceCampaign,
     priority: priority || "Medium",
     value: value ?? 15000,
+    notes: initialNotes,
     tags,
-    assignedBy: req.auth.userId
+    assignedBy: req.auth.userId,
+    createdBy: req.auth.userId
   });
 
   if (autoAssign) {
@@ -368,19 +403,60 @@ router.post("/leads", validateBody(createLeadSchema), async (req, res) => {
   res.status(201).json({ success: true, data: lead });
 });
 
-router.put("/leads/:id", validateBody(updateLeadSchema), async (req, res) => {
+const ALLOWED_STATUS_TRANSITIONS = {
+  "New": new Set(["New", "Assigned", "Connected", "Interested", "Not Interested", "Meeting Fixed", "Proposal Sent", "Payment Pending", "Closed Won", "Closed Lost"]),
+  "Assigned": new Set(["Assigned", "Connected", "Interested", "Not Interested", "Meeting Fixed", "Proposal Sent", "Payment Pending", "Closed Won", "Closed Lost"]),
+  "Connected": new Set(["Connected", "Interested", "Not Interested", "Meeting Fixed", "Proposal Sent", "Payment Pending", "Closed Won", "Closed Lost"]),
+  "Interested": new Set(["Connected", "Interested", "Not Interested", "Meeting Fixed", "Proposal Sent", "Payment Pending", "Closed Won", "Closed Lost"]),
+  "Not Interested": new Set(["Not Interested", "Connected", "Interested", "Closed Lost"]),
+  "Meeting Fixed": new Set(["Meeting Fixed", "Connected", "Interested", "Not Interested", "Proposal Sent", "Payment Pending", "Closed Won", "Closed Lost"]),
+  "Proposal Sent": new Set(["Proposal Sent", "Interested", "Not Interested", "Meeting Fixed", "Payment Pending", "Closed Won", "Closed Lost"]),
+  "Payment Pending": new Set(["Payment Pending", "Proposal Sent", "Closed Won", "Closed Lost"]),
+  "Closed Won": new Set(["Closed Won"]),
+  "Closed Lost": new Set(["Closed Lost", "Connected", "Interested"])
+};
+
+async function handleLeadPartialUpdate(req, res) {
   const orgId = req.auth.organizationId;
   const existing = store.getLeadById(req.params.id);
   if (!existing || (existing.organization_id || existing.org_id || "default_tenant") !== orgId) {
     return res.status(404).json({ success: false, error: "Lead not found" });
   }
+  if (isFieldAgentRole(req.auth.role) && existing.assignedTo !== req.auth.userId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
 
-  const candidate = { ...existing, ...req.validatedBody, updatedAt: new Date().toISOString() };
-  await dbUpdateLead(orgId, candidate);
-  const updated = store.updateLead(req.params.id, req.validatedBody);
+  const { version: expectedVersion, ...updates } = req.validatedBody;
+  if (expectedVersion !== undefined && Number(expectedVersion) !== Number(existing.version || 1)) {
+    return res.status(409).json({
+      success: false,
+      error: "Conflict: lead was modified by another session. Please refresh."
+    });
+  }
+  if (updates.status && ALLOWED_STATUS_TRANSITIONS[existing.status] && !ALLOWED_STATUS_TRANSITIONS[existing.status].has(updates.status)) {
+    return res.status(400).json({
+      success: false,
+      error: `Invalid status transition from '${existing.status}' to '${updates.status}'.`
+    });
+  }
+
+  const nextVersion = Number(existing.version || 1) + 1;
+  const candidate = {
+    ...existing,
+    ...updates,
+    version: nextVersion,
+    updatedBy: req.auth.userId,
+    updatedAt: new Date().toISOString()
+  };
+
+  await dbUpdateLead(orgId, candidate, expectedVersion ?? null);
+  const updated = store.updateLead(req.params.id, { ...updates, version: nextVersion, updatedBy: req.auth.userId });
   broadcastEvent("lead:updated", updated);
-  res.json({ success: true, data: updated });
-});
+  return res.json({ success: true, data: updated });
+}
+
+router.put("/leads/:id", validateBody(updateLeadSchema), handleLeadPartialUpdate);
+router.patch("/leads/:id", validateBody(updateLeadSchema), handleLeadPartialUpdate);
 
 router.post("/leads/import", validateBody(bulkImportSchema), (req, res) => handleBulkImport(req, res));
 router.post("/leads/bulk", validateBody(bulkImportSchema), (req, res) => handleBulkImport(req, res));
@@ -463,14 +539,30 @@ async function handleBulkImport(req, res) {
 
 router.patch("/leads/:id/status", validateBody(updateLeadStatusSchema), async (req, res) => {
   const orgId = req.auth.organizationId;
-  const { status } = req.validatedBody;
+  const { status, version: expectedVersion } = req.validatedBody;
   const lead = store.getLeadById(req.params.id);
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
     return res.status(404).json({ success: false, error: "Lead not found" });
   }
+  if (isFieldAgentRole(req.auth.role) && lead.assignedTo !== req.auth.userId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
+  if (expectedVersion !== undefined && Number(expectedVersion) !== Number(lead.version || 1)) {
+    return res.status(409).json({ success: false, error: "Conflict: lead was modified concurrently." });
+  }
 
   const oldStatus = lead.status;
+  if (ALLOWED_STATUS_TRANSITIONS[oldStatus] && !ALLOWED_STATUS_TRANSITIONS[oldStatus].has(status)) {
+    return res.status(400).json({
+      success: false,
+      error: `Invalid status transition from '${oldStatus}' to '${status}'.`
+    });
+  }
+
+  const oldVersion = Number(lead.version || 1);
   lead.status = status;
+  lead.version = oldVersion + 1;
+  lead.updatedBy = req.auth.userId;
   lead.updatedAt = new Date().toISOString();
 
   let badgeColor = "primary";
@@ -504,9 +596,10 @@ router.patch("/leads/:id/status", validateBody(updateLeadStatusSchema), async (r
   });
 
   try {
-    await dbUpdateLeadStatus(orgId, lead, act);
+    await dbUpdateLeadStatus(orgId, lead, act, expectedVersion ?? null);
   } catch (err) {
     lead.status = oldStatus;
+    lead.version = oldVersion;
     throw err;
   }
 
@@ -521,11 +614,16 @@ router.delete("/leads/:id", async (req, res) => {
   if (!lead || (lead.organization_id || lead.org_id || "default_tenant") !== orgId) {
     return res.status(404).json({ success: false, error: "Lead not found" });
   }
+  if (isFieldAgentRole(req.auth.role) && lead.assignedTo !== req.auth.userId) {
+    return res.status(404).json({ success: false, error: "Lead not found" });
+  }
 
-  await dbDeleteLead(orgId, req.params.id);
-  const deleted = store.deleteLead(req.params.id);
+  await dbDeleteLead(orgId, req.params.id, req.auth.userId);
+  lead.deletedAt = new Date().toISOString();
+  lead.deletedBy = req.auth.userId;
+  store.save();
   broadcastEvent("lead:deleted", { id: req.params.id });
-  res.json({ success: true, data: deleted });
+  res.json({ success: true, data: lead });
 });
 
 // ============================================================================
@@ -802,6 +900,22 @@ router.get("/follow-ups", (req, res) => {
   res.json({ success: true, count: list.length, data: list });
 });
 
+router.patch("/follow-ups/:id", validateBody(updateFollowUpSchema), async (req, res) => {
+  const orgId = req.auth.organizationId;
+  const existing = store.getFollowUpsForOrg(orgId, null).find(f => f.id === req.params.id);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: "Follow-up not found" });
+  }
+  if (!req.auth.isAdmin && existing.userId && existing.userId !== req.auth.userId) {
+    return res.status(404).json({ success: false, error: "Follow-up not found" });
+  }
+  Object.assign(existing, req.validatedBody, { updatedAt: new Date().toISOString() });
+  await dbUpdateFollowUp(orgId, existing);
+  store.save();
+  broadcastEvent("followup:updated", existing);
+  res.json({ success: true, data: existing });
+});
+
 // ============================================================================
 // Module 8: Notification System (Org-Scoped)
 // ============================================================================
@@ -827,12 +941,50 @@ router.post("/notifications/read-all", async (req, res) => {
 });
 
 // ============================================================================
-// Module 9: Reports & Analytics (Strictly Org-Scoped)
+// Module 9: Reports & Analytics (Strictly Org-Scoped + Date Range Checked)
 // ============================================================================
+function parseReportDateRange(req, res) {
+  const { from, to } = req.query || {};
+  let fromMs = null;
+  let toMs = null;
+  if (from) {
+    fromMs = Date.parse(String(from));
+    if (Number.isNaN(fromMs)) {
+      res.status(400).json({ success: false, error: "Invalid 'from' date parameter" });
+      return null;
+    }
+  }
+  if (to) {
+    toMs = Date.parse(String(to));
+    if (Number.isNaN(toMs)) {
+      res.status(400).json({ success: false, error: "Invalid 'to' date parameter" });
+      return null;
+    }
+  }
+  if (fromMs !== null && toMs !== null && fromMs > toMs) {
+    res.status(400).json({ success: false, error: "Invalid date range: 'from' cannot be after 'to'." });
+    return null;
+  }
+  return { fromMs, toMs };
+}
+
+function filterByDateRange(items, range, dateKey = "createdAt") {
+  if (!range || (range.fromMs === null && range.toMs === null)) return items;
+  return items.filter(item => {
+    const ts = Date.parse(item[dateKey] || item.timestamp || 0);
+    if (Number.isNaN(ts)) return false;
+    if (range.fromMs !== null && ts < range.fromMs) return false;
+    if (range.toMs !== null && ts > range.toMs + 86399999) return false;
+    return true;
+  });
+}
+
 router.get("/reports/daily", (req, res) => {
+  const range = parseReportDateRange(req, res);
+  if (!range) return;
   const orgId = req.auth.organizationId;
-  const leads = scopedOrgLeads(req, orgId);
-  const activities = store.getActivitiesForOrg(orgId, 200);
+  const leads = filterByDateRange(scopedOrgLeads(req, orgId), range, "createdAt");
+  const activities = filterByDateRange(store.getActivitiesForOrg(orgId, 200), range, "timestamp");
 
   const callsToday = activities.filter(a => a.actionType === "CALL_MADE").length;
   const leadsCapturedToday = leads.filter(l => (Date.now() - new Date(l.createdAt).getTime()) < 86400000).length;
@@ -851,11 +1003,13 @@ router.get("/reports/daily", (req, res) => {
 });
 
 router.get("/reports/weekly", (req, res) => {
+  const range = parseReportDateRange(req, res);
+  if (!range) return;
   const orgId = req.auth.organizationId;
-  const leads = scopedOrgLeads(req, orgId);
+  const leads = filterByDateRange(scopedOrgLeads(req, orgId), range, "createdAt");
   const won = leads.filter(l => l.status === "Closed Won");
-  const wonRevenue = won.reduce((acc, curr) => acc + (curr.value || 0), 0);
-  const conversionRate = leads.length > 0 ? ((won.length / leads.length) * 100).toFixed(1) : 0;
+  const wonRevenue = won.reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
+  const conversionRate = leads.length > 0 ? ((won.length / leads.length) * 100).toFixed(1) : "0";
 
   res.json({
     success: true,
@@ -871,10 +1025,12 @@ router.get("/reports/weekly", (req, res) => {
 });
 
 router.get("/reports/monthly", (req, res) => {
+  const range = parseReportDateRange(req, res);
+  if (!range) return;
   const orgId = req.auth.organizationId;
-  const leads = scopedOrgLeads(req, orgId);
-  const totalPipeline = leads.reduce((acc, curr) => acc + (curr.value || 0), 0);
-  const wonRevenue = leads.filter(l => l.status === "Closed Won").reduce((acc, curr) => acc + (curr.value || 0), 0);
+  const leads = filterByDateRange(scopedOrgLeads(req, orgId), range, "createdAt");
+  const totalPipeline = leads.reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
+  const wonRevenue = leads.filter(l => l.status === "Closed Won").reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
 
   const sourceBreakdown = {};
   leads.forEach(l => {
@@ -889,23 +1045,28 @@ router.get("/reports/monthly", (req, res) => {
       totalPipeline,
       wonRevenue,
       targetQuota: 250000,
-      quotaAttainment: `${Math.round((wonRevenue / 250000) * 100)}%`,
+      quotaAttainment: `${Math.round((wonRevenue / 250000) * 100) || 0}%`,
       sourceBreakdown
     }
   });
 });
 
 router.get("/reports/employee", (req, res) => {
+  const range = parseReportDateRange(req, res);
+  if (!range) return;
   const orgId = req.auth.organizationId;
-  const users = store.getUsersForOrg(orgId).filter(u => u.role === "Sales Executive");
-  const allLeads = scopedOrgLeads(req, orgId);
-  const activities = store.getActivitiesForOrg(orgId, 500);
+  const orgUsers = store.getUsersForOrg(orgId).filter(u => u.role === "Sales Executive");
+  const scopedUsers = isFieldAgentRole(req.auth.role)
+    ? orgUsers.filter(u => u.id === req.auth.userId)
+    : orgUsers;
+  const allLeads = filterByDateRange(scopedOrgLeads(req, orgId), range, "createdAt");
+  const activities = filterByDateRange(store.getActivitiesForOrg(orgId, 500), range, "timestamp");
 
-  const report = users.map(user => {
+  const report = scopedUsers.map(user => {
     const repLeads = allLeads.filter(l => l.assignedTo === user.id);
     const wonLeads = repLeads.filter(l => l.status === "Closed Won");
     const repCalls = activities.filter(a => a.userId === user.id && a.actionType === "CALL_MADE").length;
-    const revenue = wonLeads.reduce((acc, curr) => acc + (curr.value || 0), 0);
+    const revenue = wonLeads.reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
 
     return {
       userId: user.id,
@@ -913,7 +1074,7 @@ router.get("/reports/employee", (req, res) => {
       avatar: user.avatar,
       title: user.title,
       leadsAssigned: repLeads.length,
-      callsMade: repCalls + (user.metrics?.callsToday || 0),
+      callsMade: repCalls + (Number(user.metrics?.callsToday) || 0),
       dealsWon: wonLeads.length,
       revenueGenerated: revenue,
       conversionRate: repLeads.length > 0 ? `${((wonLeads.length / repLeads.length) * 100).toFixed(1)}%` : "0%"

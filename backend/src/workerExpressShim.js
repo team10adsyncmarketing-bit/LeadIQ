@@ -1,3 +1,5 @@
+import { isAllowedOrigin, WORKER_SECURITY_HEADERS } from "./utils/securityHeaders.js";
+
 function compilePath(pattern) {
   if (!pattern || pattern === "/") {
     return { regex: /^\/?$/, keys: [] };
@@ -114,7 +116,8 @@ function express() {
   app.handleRequest = async (request) => {
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
-    const requestOrigin = request.headers.get("Origin") || "*";
+    const requestOrigin = request.headers.get("Origin");
+    const allowedOrigin = requestOrigin && isAllowedOrigin(requestOrigin) ? requestOrigin : "";
 
     const headersObj = {};
     request.headers.forEach((value, key) => {
@@ -127,14 +130,23 @@ function express() {
     });
 
     const corsHeaders = {
-      "Access-Control-Allow-Origin": requestOrigin,
+      ...WORKER_SECURITY_HEADERS,
       "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type,Authorization,X-LeadIQ-Key,X-API-Key,X-Requested-With,X-User-Id,X-User-Role,X-Org-Id,X-Organization-Id,X-Webhook-Signature",
-      "Access-Control-Allow-Credentials": "true",
+      "Access-Control-Allow-Headers": "Content-Type,Authorization,X-LeadIQ-Key,X-API-Key,X-Requested-With,X-Webhook-Signature",
       "Vary": "Origin"
     };
+    if (allowedOrigin) {
+      corsHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+      corsHeaders["Access-Control-Allow-Credentials"] = "true";
+    }
 
     if (method === "OPTIONS") {
+      if (requestOrigin && !allowedOrigin) {
+        return new Response(JSON.stringify({ success: false, error: "Origin not allowed" }), {
+          status: 403,
+          headers: { ...WORKER_SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" }
+        });
+      }
       return new Response(null, {
         status: 204,
         headers: corsHeaders

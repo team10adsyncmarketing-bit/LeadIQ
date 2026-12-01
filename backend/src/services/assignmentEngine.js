@@ -37,6 +37,7 @@ export function assignLead(leadId, targetId, actorUser = null, organizationId = 
   } else {
     targetUser = store.getUserById(targetId, orgId);
     if (!targetUser) throw new Error("Target user not found in organization");
+    if (targetUser.status !== "active") throw new Error("Cannot assign lead to an inactive agent");
     if (targetUser.team) {
       targetTeam = store.getTeamsForOrg(orgId).find(t => t.id === targetUser.team || t.teamName === targetUser.team);
     }
@@ -232,6 +233,7 @@ export function bulkAssignLeads(leadIds, targetId, actorUser, organizationId = n
   } else {
     targetUser = store.getUserById(targetId, orgId);
     if (!targetUser) throw new Error("Target user not found in organization");
+    if (targetUser.status !== "active") throw new Error("Cannot assign leads to an inactive agent");
   }
 
   const updatedLeads = [];

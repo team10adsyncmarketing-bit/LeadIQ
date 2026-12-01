@@ -180,10 +180,11 @@ try {
     // Register Org A with password containing special characters
     const regA = await invokeApp("POST", "/api/register", {
       body: {
-        name: "Tenant_Alpha Admin",
+        name: "Tenant Alpha Admin",
         organizationName: "Alpha Test Corp",
         email: `alpha_${runSuffix}@tenant-a.test`,
-        password: "P@ss!#2026$%Strong"
+        password: "P@ss!#2026$%Strong",
+        confirmPassword: "P@ss!#2026$%Strong"
       }
     });
     const regAJson = await regA.json();
@@ -196,17 +197,18 @@ try {
 
     // Wrong password rejected (401)
     const badLogin = await invokeApp("POST", "/api/login", {
-      body: { email: `alpha_${runSuffix}@tenant-a.test`, password: "WrongPassword123" }
+      body: { email: `alpha_${runSuffix}@tenant-a.test`, password: "WrongPassword123!" }
     });
     assert.equal(badLogin.status, 401);
 
     // Register Org B
     const regB = await invokeApp("POST", "/api/register", {
       body: {
-        name: "Tenant_Beta Admin",
+        name: "Tenant Beta Admin",
         organizationName: "Beta Test Corp",
         email: `beta_${runSuffix}@tenant-b.test`,
-        password: "B@ta!Password#2026"
+        password: "B@ta!Password#2026",
+        confirmPassword: "B@ta!Password#2026"
       }
     });
     const regBJson = await regB.json();
@@ -217,7 +219,7 @@ try {
     assert.notEqual(orgA, orgB);
   });
 
-  await test("2. Input validation (zod: strict name letters/spaces/underscores, email/phone, formula CSV escape)", async () => {
+  await test("2. Input validation (zod: strict name letters/spaces/apostrophe/hyphen, email/phone, formula CSV escape)", async () => {
     const badName = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
       body: { name: "Invalid!@#Name123", phone: "+919876543210", email: "valid@test.com" }
@@ -226,13 +228,13 @@ try {
 
     const badEmail = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { name: "Valid_Lead Name", phone: "+919876543210", email: "bad-email" }
+      body: { name: "Valid Lead-Name", phone: "+919876543210", email: "bad-email" }
     });
     assert.equal(badEmail.status, 400);
 
     const badPhone = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { name: "Valid_Lead Name", phone: "12", email: "valid@test.com" }
+      body: { name: "Valid Lead-Name", phone: "12", email: "valid@test.com" }
     });
     assert.equal(badPhone.status, 400);
   });
@@ -247,7 +249,7 @@ try {
     const uRes = await invokeApp("POST", "/api/users", {
       headers: { Authorization: `Bearer ${tokenA}` },
       body: {
-        name: "Rep_Alpha_One",
+        name: "Rep Alpha One",
         email: `rep_${runSuffix}@tenant-a.test`,
         password: "Rep!Password123",
         role: "Sales Executive",
@@ -261,7 +263,7 @@ try {
     // Create Team in Org A
     const tRes = await invokeApp("POST", "/api/teams", {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { teamName: "Enterprise_Squad", members: [createdRepId], region: "West" }
+      body: { teamName: "Enterprise Squad", members: [createdRepId], region: "West" }
     });
     const tJson = await tRes.json();
     assert.equal(tRes.status, 201);
@@ -271,7 +273,7 @@ try {
     const lRes = await invokeApp("POST", "/api/leads", {
       headers: { Authorization: `Bearer ${tokenA}` },
       body: {
-        name: "Aarav_Prospect",
+        name: "Aarav O'Connor-Prospect",
         company: "=HYPERLINK(\"http://evil\",\"Acme Corp\")",
         email: `aarav_${runSuffix}@prospect.test`,
         phone: "+919811122233",
@@ -318,13 +320,13 @@ try {
     });
     assert.equal(csvRes.status, 200);
     const csvText = await csvRes.text();
-    assert.ok(csvText.includes("Aarav_Prospect"));
+    assert.ok(csvText.includes("Aarav O'Connor-Prospect"));
     assert.ok(csvText.includes("'=HYPERLINK"));
 
     // Create API Key in Org A
     const kRes = await invokeApp("POST", "/api/v1/api-keys", {
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: { name: "Zapier_OrgA_Key" }
+      body: { name: "Zapier OrgA Key" }
     });
     const kJson = await kRes.json();
     assert.equal(kRes.status, 201);
@@ -381,7 +383,7 @@ try {
     });
     const res1 = await invokeApp("POST", "/api/users", {
       headers: { Authorization: `Bearer ${repToken}` },
-      body: { name: "Unauthorized_User", email: "unauth@test.com" }
+      body: { name: "Unauthorized User", email: "unauth@test.com" }
     });
     assert.equal(res1.status, 403);
 
