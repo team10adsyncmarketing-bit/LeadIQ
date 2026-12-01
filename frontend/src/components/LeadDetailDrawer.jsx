@@ -133,9 +133,13 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
       const res = await fetch(`/api/leads/${lead.id}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus, actorUser: currentUser })
+        body: JSON.stringify({ status: newStatus })
       });
       const json = await res.json();
+      if (!res.ok || !json.success) {
+        addToast({ type: "error", title: "Status Update Failed", message: json.error || "Unable to update status" });
+        return;
+      }
       if (json.success) {
         setLead(prev => ({ ...prev, status: newStatus }));
         if (onLeadUpdated) onLeadUpdated(json.data);
@@ -166,9 +170,13 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
       const res = await fetch(`/api/leads/${lead.id}/assign`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: newUserId, actorUser: currentUser })
+        body: JSON.stringify({ userId: newUserId })
       });
       const json = await res.json();
+      if (!res.ok || !json.success) {
+        addToast({ type: "error", title: "Assignment Failed", message: json.error || "Unable to assign lead" });
+        return;
+      }
       if (json.success) {
         addToast({
           type: "info",
@@ -191,9 +199,13 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
       const res = await fetch(`/api/leads/${lead.id}/note`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: newNote, actorUser: currentUser })
+        body: JSON.stringify({ text: newNote })
       });
       const json = await res.json();
+      if (!res.ok || !json.success) {
+        addToast({ type: "error", title: "Note Failed", message: json.error || "Unable to add note" });
+        return;
+      }
       if (json.success) {
         setNewNote("");
         fetchLeadDetails();
@@ -221,11 +233,14 @@ export default function LeadDetailDrawer({ leadId, onClose, onOpenCallModal, onL
           scheduledDate: followUpDate,
           scheduledTime: followUpTime,
           type: followUpType,
-          notes: followUpNotes,
-          actorUser: currentUser
+          notes: followUpNotes
         })
       });
       const json = await res.json();
+      if (!res.ok || !json.success) {
+        addToast({ type: "error", title: "Follow-up Failed", message: json.error || "Unable to schedule follow-up" });
+        return;
+      }
       if (json.success) {
         setFollowUpNotes("");
         setActiveTab("timeline");

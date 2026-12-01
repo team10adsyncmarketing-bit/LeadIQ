@@ -25,8 +25,7 @@ export default function BulkImportModal({ onClose, onImportCompleted }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leads: previewData,
-          autoAssignToTeam: autoAssign,
-          actorUser: currentUser
+          autoAssignToTeam: autoAssign
         })
       });
 

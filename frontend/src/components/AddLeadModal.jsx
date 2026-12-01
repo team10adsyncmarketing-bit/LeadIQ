@@ -35,14 +35,15 @@ export default function AddLeadModal({ onClose, onLeadCreated }) {
           source,
           priority,
           value: Number(value),
-          autoAssign,
-          actorUser: currentUser
+          autoAssign
         })
       });
 
       const json = await res.json();
       if (!res.ok) {
-        setErrorMessage(json.message || "Failed to create lead");
+        const msg = json.error || json.message || "Failed to create lead";
+        setErrorMessage(msg);
+        addToast({ type: "error", title: "Lead Creation Failed", message: msg });
         return;
       }
 

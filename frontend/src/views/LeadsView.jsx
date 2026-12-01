@@ -155,11 +155,13 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leadIds: selectedLeadIds,
-          targetUserId: bulkTargetUser,
-          actorUser: currentUser
+          targetUserId: bulkTargetUser
         })
       });
       const json = await res.json();
+      if (!res.ok || !json.success) {
+        addToast({ type: "error", title: "Bulk Assignment Failed", message: json.error || "Unable to bulk assign" });
+      }
       if (json.success) {
         addToast({
           type: "success",
@@ -183,7 +185,7 @@ export default function LeadsView({ searchQuery, onSelectLead, onOpenCallModal, 
         await fetch(`/api/leads/${id}/status`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: bulkTargetStatus, actorUser: currentUser })
+          body: JSON.stringify({ status: bulkTargetStatus })
         });
       }
       addToast({

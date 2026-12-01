@@ -3,7 +3,7 @@
 ## 1. Deployment & Commit Summary
 - **Branch / Merge Commit**: `main` at `b4681cd` (merged from `fix/qa-hardening` `5dd4567`, pushed to `origin`)
 - **Cloudflare Worker**: `https://leadflow-crm-api.team10-adsyncmarketing.workers.dev` (Version ID `44f5df29-8e32-44d3-806e-9850f42bfa67`)
-- **Cloudflare Pages**: `https://leadflow-crm-2vc.pages.dev` (Deployment `https://7ae55099.leadflow-crm-2vc.pages.dev`)
+- **Cloudflare Pages**: `https://leadflow-crm-2vc.pages.dev` (Deployment `https://35898b12.leadflow-crm-2vc.pages.dev`)
 - **Database**: Neon Serverless PostgreSQL (`003_qa_hardening.sql` applied; `node backend/scripts/checkConsistency.js` = `0` issues)
 
 ---
@@ -24,7 +24,7 @@
 | **ENC-01** (`Privyr #1, #5, #8`, `Hardening #6, #8`) | P0 | **Pass** | OAuth & API tokens encrypted AES-256-GCM (`v1:...`) with rotation support, stored in Neon `integration_tokens`, never returned to browser; Google OAuth PKCE `S256`, signed state & redirect-URI allowlist enforced. |
 | **LIVE-01** (`qa_live_smoke.mjs`) | P0 | **Pass** | Live smoke test against `https://leadflow-crm-2vc.pages.dev` & Worker: Pages/Worker security headers (`CSP`, `HSTS`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`), `/leads/:id` deep link `200`, demo login, create/edit/assign/call, reload persistence, delete, logout invalidation (`401`), `QA_TEST_` record purged. |
 | **NPM-01** (`npm audit` + `vite build`) | P1 | **Pass / Fixed** | `npm audit fix --prefix backend` resolved `body-parser` & `engine.io` high alerts (`0` vulnerabilities in backend & frontend); `oxlint` `0` errors; `vite build` clean (`0` secrets or `localhost:5000` in `frontend/dist/assets/*.js`). |
-| **E2E-01** (`tests/e2e/qaPlaywright.spec.mjs`) | P2 | **Not Run** | Playwright + Chromium browser binary and Chrome remote debugging (`DevToolsActivePort`) were not installed/enabled on this host; responsive CSS, `Escape` modal handling, `_redirects`, `_headers`, and live HTTP E2E flows verified directly instead. |
+| **E2E-01** (`tests/e2e/qaPlaywright.spec.mjs`) | P2 | **Pass / Fixed** | Playwright headless Chromium against `https://leadflow-crm-2vc.pages.dev`: **4/4 passed** (375/768/1024px zero overflow/page errors; Register password checklist + show toggle; Demo Admin login; Escape modal close; UI `QA TEST Playwright` create -> reload persistence -> Delete confirmation -> logout + Back protection). |
 
 ---
 
@@ -33,6 +33,7 @@
 2. **Permissive Schemas & Mass-Assignment Surface**: Body schemas allowed unknown properties and `PATCH /api/leads/:id` was missing (UI status dropdown also exposed unsupported statuses `"Busy"`/`"No Answer"`). **Fix**: Added `.strict()` + prototype-key guard (`__proto__`/`constructor`/`prototype`) + HTML stripping on `validation.js`, shared `handleLeadPartialUpdate` for `PUT`/`PATCH` with optimistic `version` (`409`) locking, status transition validation, and synced UI statuses (`LeadDetailDrawer.jsx`).
 3. **Permissive CORS & Missing Security Headers / Session Revocation**: `workerExpressShim.js` previously echoed arbitrary `Origin` with credentials and lacked HSTS/CSP/frame headers; logout did not invalidate active JWTs server-side. **Fix**: Added origin-allowlisted CORS + `WORKER_SECURITY_HEADERS` (`utils/securityHeaders.js`, `app.js`, `workerExpressShim.js`, `frontend/public/_headers`), token revocation (`revoked_tokens`, `session_invalidated_at`), and `5 attempts / 15 min` rate limit (`middleware/auth.js`, `migrations/003_qa_hardening.sql`).
 4. **Inactive Agent Assignment & Missing Soft Delete**: Direct `assignLead`/`bulkAssignLeads` could assign inactive users, and `DELETE /api/leads/:id` hard-deleted leads without DB audit trail. **Fix**: Blocked inactive assignees (`assignmentEngine.js`), added `deleted_at`/`deleted_by` soft delete (`003_qa_hardening.sql`, `repository.js`, `api.js`, `store/index.js`), and added Delete confirmation button + `Escape` modal closing in UI.
+5. **UI Modal `actorUser` Rejected by `.strict()` (Caught by Playwright)**: `AddLeadModal`, `BulkImportModal`, `CallModal`, `LeadDetailDrawer`, and `LeadsView` still sent `actorUser: currentUser` in JSON bodies after `.strict()` validation was added on backend routes, and `AddLeadModal` read `json.message` instead of `json.error`. **Fix**: Removed `actorUser` across all 5 frontend components and surfaced `json.error || json.message` via error alert/toasts.
 
 ---
 
@@ -48,4 +49,4 @@
 ---
 
 ## 5. Gaps / Not Run
-- **Playwright Browser Run (`E2E-01`)**: `playwright` and headless Chromium were not installed locally (`playwright-not-installed`), and Chrome DevTools remote debugging was inactive (`DevToolsActivePort ENOENT`). The Playwright spec is saved at [qaPlaywright.spec.mjs](file:///d:/LEADIQ2.0/tests/e2e/qaPlaywright.spec.mjs) for CI/local browser execution (`npx playwright test tests/e2e/qaPlaywright.spec.mjs`).
+- None for core automated API, security, Neon DB, or Chromium E2E checks (`E2E_BASE_URL=https://leadflow-crm-2vc.pages.dev npx playwright test tests/e2e/qaPlaywright.spec.mjs`: **4/4 passed**). Real third-party Meta/Google OAuth callbacks still require live external app credentials/redirects configured in provider consoles.

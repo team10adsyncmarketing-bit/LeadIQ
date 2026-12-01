@@ -87,8 +87,7 @@ export default function CallModal({ lead, onClose, onCallLogged }) {
           duration: seconds,
           outcome,
           notes,
-          recordingUrl: `https://storage.leadflow.io/recordings/${lead.id}_${Date.now()}.mp3`,
-          actorUser: currentUser
+          recordingUrl: `https://storage.leadflow.io/recordings/${lead.id}_${Date.now()}.mp3`
         })
       });
       const json = await res.json();
